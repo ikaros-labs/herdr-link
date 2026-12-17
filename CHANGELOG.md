@@ -33,6 +33,16 @@ change the config or the chat protocol). Where it's heading:
   space's topic. A topic the owner creates is a new space with an agent tab;
   closing a space's topic asks, then closes the space; deleting it closes the
   space. The old per-tab topics are deleted on the first start.
+- Telegram `/exit` in a space's topic closes the space: its agents end, it
+  leaves herdr and the topic is deleted. With one tab it acts at once; with
+  more, one confirm button lists them. In General or the DM it says where to
+  use it.
+- Telegram `/help` everywhere (`/start` in the private chat too): every
+  command with its syntax and an example, plus how messages pick a tab. Inside
+  a space's topic it leads with the topic's commands. The `/` menu and the help
+  come from one list.
+- Telegram commands work in the group's General topic too (`/space new`,
+  `/status`, `/space@bot …`), answered there.
 
 ## 0.6.5 (2026-11-04)
 

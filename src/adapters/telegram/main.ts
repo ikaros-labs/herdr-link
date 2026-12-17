@@ -40,8 +40,9 @@ import { ErrorCode } from "../../protocol/JsonRpc.ts"
 import { AdapterToBridge, BridgeToAdapter } from "../../protocol/Methods.ts"
 import * as Peer from "../../protocol/Peer.ts"
 import * as StdioTransport from "../../protocol/StdioTransport.ts"
-import { menu, parseCommand, toHtml } from "./Text.ts"
-import { isTab, labelled, topicOf, Topics } from "./Topics.ts"
+import { helpText, menuOf } from "./Help.ts"
+import { parseCommand, toHtml } from "./Text.ts"
+import { exitHint, exitPlan, isTab, labelled, ownCommand, topicOf, Topics } from "./Topics.ts"
 
 StdioTransport.guardStdout()
 
@@ -308,13 +309,7 @@ const handlers = (): Peer.Handlers<typeof BridgeToAdapter> => ({
         )
       }
       yield* telegram("deleteWebhook") // long polling needs no webhook
-      yield* telegram("setMyCommands", {
-        commands: [
-          ...menu(commands),
-          { command: "tab", description: "In a space's topic: /tab new [name] opens a tab, /tab close closes the one you last addressed" },
-          { command: "tabs", description: "In a space's topic: its tabs and what they are doing" }
-        ]
-      })
+      yield* telegram("setMyCommands", { commands: menuOf(commands) })
       session = { config: decoded, me, commands, agents: agents ?? [] }
       yield* Effect.logInfo(`logged in as @${me.username} on ${group.title ?? decoded.group}`)
       return {
@@ -594,6 +589,38 @@ const run = Effect.gen(function*() {
       }, `Close the space **${name}**${tabs === 0 ? "" : ` and end its ${tabs === 1 ? "tab" : `${tabs} tabs`}`}?`)
     })
 
+  /**
+   * Closes a topic's space: the bridge ends its agents and removes it from
+   * herdr, and its next sync deletes the topic (`room.delete`). Deleting the
+   * topic here first would race a sync already queued, which would make the
+   * topic again.
+   */
+  const closeSpace = (_s: Session, topic: string) =>
+    Effect.gen(function*() {
+      yield* Effect.logInfo(`closing the space of topic ${topics.rooms.get(topic)} (${topic})`)
+      yield* peer.notify("room.deleted", { room: RoomId.make(topic) })
+    })
+
+  /** `/exit` in a space's topic: closes the space; with several tabs, after a confirm that lists them. */
+  const exitCommand = (s: Session, topic: string | undefined, reply: (text: string, actions?: ReadonlyArray<Action>) => Effect.Effect<void, Peer.RpcError>) =>
+    Effect.gen(function*() {
+      const plan = exitPlan(topics, topic)
+      switch (plan._tag) {
+        case "hint":
+          return yield* reply(exitHint)
+        case "close":
+          return yield* closeSpace(s, topic!)
+        case "confirm":
+          return yield* reply(
+            [`Close the space **${plan.name}** and end its ${plan.labels.length} tabs?`, ...plan.labels.map((label) => `• ${label}`)].join("\n"),
+            [
+              { id: ActionId.make(`${ownAction}closespace:${topic}`), label: "Close the space", style: "danger" },
+              { id: ActionId.make(`${ownAction}keep`), label: "Keep it" }
+            ]
+          )
+      }
+    })
+
   /** The adapter's own buttons. */
   const ownPressed = (s: Session, message: TgMessage, action: string) =>
     Effect.gen(function*() {
@@ -611,16 +638,36 @@ const run = Effect.gen(function*() {
           return yield* done("Kept.")
         case "closespace": {
           if (!topics.rooms.has(arg)) return yield* done("That space is gone already.")
-          yield* Effect.logInfo(`closing the space of topic ${topics.rooms.get(arg)} (${arg})`)
-          topics.forgetTopic(arg)
-          yield* peer.notify("room.deleted", { room: RoomId.make(arg) })
-          yield* telegram("deleteForumTopic", { chat_id: s.config.group, message_thread_id: Number(arg) }).pipe(Effect.ignore)
-          return
+          return yield* closeSpace(s, arg)
         }
         case "keepspace":
           yield* telegram("reopenForumTopic", { chat_id: s.config.group, message_thread_id: Number(arg) }).pipe(Effect.ignore)
           return yield* done("Kept open.")
       }
+    })
+
+  /**
+   * A command in the group's General topic (no space there): `/space new`,
+   * `/status`… as in the private chat, answered in General; `/exit` and `/tab`
+   * get a hint.
+   */
+  const generalCommand = (s: Session, message: TgMessage, text: string, own: ReturnType<typeof ownCommand>) =>
+    Effect.gen(function*() {
+      const reply = (answer: string) =>
+        sendText({ chat_id: s.config.group, reply_parameters: { message_id: message.message_id, allow_sending_without_reply: true } }, answer).pipe(
+          Effect.asVoid
+        )
+      if (own !== undefined) {
+        return yield* reply(own.name === "help" ? helpText(s.commands, "elsewhere") : own.name === "exit" ? exitHint : "Use /tab inside a space's topic.")
+      }
+      const parsed = parseCommand(text, s.commands, s.me.username ?? "")
+      if (parsed._tag === "usage") return yield* reply(parsed.text)
+      if (parsed._tag !== "command") return
+      const answer = yield* peer.request("command.invoked", { place: { kind: "direct" }, command: parsed.command, args: parsed.args }).pipe(
+        Effect.map((result) => result.text),
+        Effect.catch((error) => Effect.succeed(`⚠️ ${error.message}`))
+      )
+      yield* reply(answer)
     })
 
   const onMessage = (s: Session, message: TgMessage) =>
@@ -636,9 +683,12 @@ const run = Effect.gen(function*() {
         }
         if (message.forum_topic_closed !== undefined) return yield* topicClosed(s, topicId)
       }
+      const text = message.text ?? message.caption ?? ""
+      const isCommand = message.text !== undefined && message.entities?.[0]?.type === "bot_command" && message.entities[0].offset === 0
+      const own = isCommand ? ownCommand(text, s.me.username ?? "") : undefined
+      if (inGroup && isCommand && message.is_topic_message !== true) return yield* generalCommand(s, message, text, own)
       const where = whereOf(s, message)
       if (where === undefined) return
-      const text = message.text ?? message.caption ?? ""
       const seen = () =>
         telegram("setMessageReaction", {
           chat_id: s.config.group,
@@ -647,17 +697,24 @@ const run = Effect.gen(function*() {
         }).pipe(Effect.ignore)
 
       const early = where.kind === "topic" ? newTopics.get(where.topic) : undefined
-      if (early !== undefined) {
+      if (early !== undefined && !isCommand) {
         // The topic's space is not made yet: this becomes its agent's first task.
         if (text.trim() !== "") early.push(text)
         return yield* seen()
       }
-      const isCommand = message.text !== undefined && message.entities?.[0]?.type === "bot_command" && message.entities[0].offset === 0
-      if (isCommand && where.kind === "topic") {
-        const own = /^\/(tabs|tab)(?:@(\w+))?(?:\s+(\S+))?\s*([\s\S]*)$/i.exec(text)
-        if (own !== null && (own[2] === undefined || own[2].toLowerCase() === (s.me.username ?? "").toLowerCase())) {
-          return yield* tabCommand(s, where.topic, message, own[1]!.toLowerCase(), (own[3] ?? "").toLowerCase(), own[4] ?? "")
+      if (own !== undefined) {
+        // Never forwarded to an agent.
+        if (where.kind === "direct") {
+          const hint = own.name === "help" ? helpText(s.commands, "elsewhere") : own.name === "exit" ? exitHint : "Use /tab inside a space's topic."
+          return yield* sendText({ chat_id: s.config.owner, reply_parameters: { message_id: message.message_id, allow_sending_without_reply: true } }, hint).pipe(Effect.asVoid)
         }
+        if (own.name === "help") {
+          return yield* replyIn(s, where.topic, message.message_id, helpText(s.commands, topics.rooms.has(where.topic) ? "topic" : "elsewhere"))
+        }
+        if (own.name === "exit") {
+          return yield* exitCommand(s, where.topic, (answer, actions) => replyIn(s, where.topic, message.message_id, answer, actions))
+        }
+        return yield* tabCommand(s, where.topic, message, own.name, own.sub, own.rest)
       }
 
       const replied = message.reply_to_message
@@ -688,10 +745,8 @@ const run = Effect.gen(function*() {
           )
           return yield* reply(answer).pipe(Effect.asVoid)
         }
-        // /start, /help and other words of the private chat go to the bridge as text.
-        if (place.kind === "direct") {
-          return yield* peer.notify("message.received", { place, message: MessageId.make(String(message.message_id)), text: "/help", attachments: [] })
-        }
+        // /start (and any other word) in the private chat: what you can do here.
+        if (place.kind === "direct") return yield* reply(helpText(s.commands, "elsewhere")).pipe(Effect.asVoid)
       }
 
       const files = yield* attachments(message)

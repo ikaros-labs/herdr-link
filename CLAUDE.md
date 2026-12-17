@@ -123,8 +123,10 @@ adapters. Each port is an Effect `Context.Service`; tests use fakes.
 - **Telegram: a topic per space.** Rooms are forum topics; a tab is a thread
   `<topic>:<key>` inside one (`Topics.ts`): its posts start with `**label** ·`,
   the owner's message goes to the replied-to tab, else the one last replied
-  to, else the most recently active (`thread.status`). `/tab new|close` and
-  `/tabs` are the adapter's own; an owner-made topic → `space.create` (its
+  to, else the most recently active (`thread.status`). `/tab new|close`,
+  `/tabs`, `/exit` (closes the space: `room.deleted`, and the bridge's next
+  sync deletes the topic; confirm only with 2+ tabs) and `/help` (`Help.ts`:
+  menu and help from one list) are the adapter's own, never forwarded; an owner-made topic → `space.create` (its
   `room.ensure` takes that topic); closing a space's topic asks first. A stored
   thread that is a bare topic id (per-tab topics) is deleted and replaced on
   the first sync.

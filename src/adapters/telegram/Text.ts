@@ -75,7 +75,7 @@ export const toHtml = (markdown: string): string => {
 /** Words of a command line; "double quotes" keep spaces. */
 const words = (text: string) => [...text.matchAll(/"([^"]*)"|(\S+)/g)].map((m) => m[1] ?? m[2]!)
 
-const usage = (spec: CommandSpec) =>
+export const usage = (spec: CommandSpec) =>
   `/${spec.name} ${spec.options.map((o) => (o.required ? `<${o.name}>` : `[${o.name}]`)).join(" ")}`.trim()
 
 export type Parsed =

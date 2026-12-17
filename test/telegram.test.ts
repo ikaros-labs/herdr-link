@@ -1,6 +1,8 @@
 import { assert, describe, it } from "@effect/vitest"
-import { menu, parseCommand, toHtml } from "../src/adapters/telegram/Text.ts"
-import { isTab, labelled, topicOf, Topics } from "../src/adapters/telegram/Topics.ts"
+import { allSpecs, helpText, menuOf } from "../src/adapters/telegram/Help.ts"
+import { menu, parseCommand, toHtml, usage } from "../src/adapters/telegram/Text.ts"
+import { specs as commandSpecs } from "../src/bridge/Commands.ts"
+import { exitPlan, isTab, labelled, ownCommand, topicOf, Topics } from "../src/adapters/telegram/Topics.ts"
 import type { CommandSpec } from "../src/protocol/Chat.ts"
 
 describe("toHtml", () => {
@@ -106,5 +108,90 @@ describe("Topics (one topic per space)", () => {
 
   it("labels a tab's messages", () => {
     assert.strictEqual(toHtml(labelled("✳️fix", "✅ Done")), "<b>✳️fix</b> · ✅ Done")
+  })
+})
+
+describe("/exit and the adapter's own commands", () => {
+  it("knows its own commands, with or without the bot's name, and leaves the rest alone", () => {
+    assert.deepStrictEqual(ownCommand("/exit", "herdr_bot"), { name: "exit", sub: "", rest: "" })
+    assert.deepStrictEqual(ownCommand("/exit@Herdr_Bot", "herdr_bot"), { name: "exit", sub: "", rest: "" })
+    assert.isUndefined(ownCommand("/exit@other_bot", "herdr_bot"))
+    assert.deepStrictEqual(ownCommand("/tab new fix the login", "herdr_bot"), { name: "tab", sub: "new", rest: "fix the login" })
+    assert.deepStrictEqual(ownCommand("/tabs@herdr_bot", "herdr_bot"), { name: "tabs", sub: "", rest: "" })
+    assert.isUndefined(ownCommand("/exits", "herdr_bot"))
+    assert.isUndefined(ownCommand("/space@herdr_bot new api", "herdr_bot"))
+  })
+
+  it("closes a space of one tab at once, asks with the tabs listed for more, and hints outside a space", () => {
+    const topics = new Topics()
+    assert.deepStrictEqual(exitPlan(topics, undefined), { _tag: "hint" }) // General or the DM
+    assert.deepStrictEqual(exitPlan(topics, "10"), { _tag: "hint" }) // not a space's topic
+    topics.rooms.set("10", "api")
+    assert.deepStrictEqual(exitPlan(topics, "10"), { _tag: "close", name: "api" })
+    topics.add("10", "✳️1")
+    assert.deepStrictEqual(exitPlan(topics, "10"), { _tag: "close", name: "api" })
+    topics.add("10", "✳️review")
+    assert.deepStrictEqual(exitPlan(topics, "10"), { _tag: "confirm", name: "api", labels: ["✳️1", "✳️review"] })
+  })
+})
+
+describe("commands in the group", () => {
+  it("parses /space@bot in the group like /space", () => {
+    assert.deepStrictEqual(parseCommand("/space@herdr_bot new api ~/p", specs, "herdr_bot"), {
+      _tag: "command",
+      command: "space new",
+      args: { name: "api", folder: "~/p" }
+    })
+    assert.deepStrictEqual(parseCommand("/space@other_bot new api ~/p", specs, "herdr_bot"), { _tag: "unknown" })
+  })
+})
+
+describe("/help and the / menu", () => {
+  const bridge = commandSpecs({ claude: { template: "claude", emoji: "✳️" } })
+  const html = (text: string) => toHtml(text)
+
+  it("leads with the topic's commands inside a space's topic, with making a space elsewhere", () => {
+    const topic = helpText(bridge, "topic").split("\n")
+    const elsewhere = helpText(bridge, "elsewhere").split("\n")
+    assert.strictEqual(topic[0], "**This topic is a space**")
+    assert.strictEqual(topic[1], "`/tab new [name] [task]` — open another Claude tab in this space, e.g. `/tab new review check the README`")
+    assert.strictEqual(elsewhere[0], "**Spaces**")
+    assert.include(elsewhere[1]!, "new topic in the group = a new space")
+    assert.include(elsewhere[1]!, "`~/spaces/<name>`")
+    for (const lines of [topic, elsewhere]) {
+      assert.isAtMost(lines.length, 25)
+      const text = lines.join("\n")
+      assert.include(text, "`/space new <name> [folder] [agent] [task]` — make a herdr space, e.g. `/space new api ~/Projects/api claude fix the login`")
+      assert.include(text, "Swipe-reply to a tab's message → that tab")
+      assert.include(text, "the tab you last replied to, else the most recently active one")
+      assert.include(text, "Allow / Allow always / Deny")
+    }
+  })
+
+  it("covers every command of the menu, from the same list (no drift)", () => {
+    const text = helpText(bridge, "topic")
+    for (const spec of allSpecs(bridge)) assert.include(text, `\`${usage(spec)}\``)
+    const menu = menuOf(bridge)
+    assert.deepStrictEqual(menu.map((m) => m.command), ["screen", "status", "space", "tab", "tabs", "exit", "help"])
+    for (const entry of menu) {
+      assert.match(entry.command, /^[a-z0-9_]{1,32}$/)
+      assert.isAtMost(entry.description.length, 256)
+      assert.include(text, `/${entry.command}`)
+    }
+  })
+
+  it("is Telegram-safe HTML: escaped, only bold and code, tags balanced", () => {
+    for (const where of ["topic", "elsewhere"] as const) {
+      const out = html(helpText(bridge, where))
+      assert.include(out, "<code>~/&lt;name&gt;</code>")
+      assert.notMatch(out.replace(/<\/?(b|code)>/g, ""), /[<>]/)
+      assert.strictEqual((out.match(/<b>/g) ?? []).length, (out.match(/<\/b>/g) ?? []).length)
+      assert.strictEqual((out.match(/<code>/g) ?? []).length, (out.match(/<\/code>/g) ?? []).length)
+    }
+  })
+
+  it("is one of the adapter's own commands, with or without the bot's name", () => {
+    assert.deepStrictEqual(ownCommand("/help@herdr_bot", "herdr_bot"), { name: "help", sub: "", rest: "" })
+    assert.isUndefined(ownCommand("/helpme", "herdr_bot"))
   })
 })

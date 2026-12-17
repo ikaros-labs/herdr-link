@@ -108,3 +108,28 @@ export class Topics {
 
 /** A tab's message: its label in bold first. */
 export const labelled = (label: string, text: string) => (text.trim() === "" ? text : `**${label}** · ${text}`)
+
+/**
+ * The adapter's own commands, `/exit`, `/help`, `/tab new x`, `/tabs@bot`: never
+ * forwarded. Undefined for any other command, or one meant for another bot.
+ */
+export const ownCommand = (text: string, bot: string) => {
+  const match = /^\/(exit|help|tabs|tab)(?!\w)(?:@(\w+))?(?:\s+(\S+))?\s*([\s\S]*)$/i.exec(text.trim())
+  if (match === null || (match[2] !== undefined && match[2].toLowerCase() !== bot.toLowerCase())) return undefined
+  return { name: match[1]!.toLowerCase(), sub: (match[3] ?? "").toLowerCase(), rest: match[4] ?? "" }
+}
+
+export type ExitPlan =
+  | { readonly _tag: "hint" }
+  | { readonly _tag: "close"; readonly name: string }
+  | { readonly _tag: "confirm"; readonly name: string; readonly labels: ReadonlyArray<string> }
+
+/** `/exit` in a topic: a space with one tab (or none) closes at once; with more, after a confirm. */
+export const exitPlan = (topics: Topics, topic: string | undefined): ExitPlan => {
+  const name = topic === undefined ? undefined : topics.rooms.get(topic)
+  if (topic === undefined || name === undefined) return { _tag: "hint" }
+  const tabs = topics.in(topic)
+  return tabs.length <= 1 ? { _tag: "close", name } : { _tag: "confirm", name, labels: tabs.map(([, tab]) => tab.label) }
+}
+
+export const exitHint = "Use /exit inside a space's topic: it closes that space."
