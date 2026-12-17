@@ -11,6 +11,7 @@ import type { CoreEvent } from "../src/core/Events.ts"
 import { CoreError, type HerdrCore } from "../src/core/HerdrCore.ts"
 import type { Terminal } from "../src/core/Methods.ts"
 import { ActionId, MessageId, RoomId, ThreadId } from "../src/protocol/Chat.ts"
+import { RpcError } from "../src/protocol/Peer.ts"
 import { createServer } from "node:http"
 import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -64,8 +65,11 @@ const setupWith = (
     readonly withoutDashboard?: ReadonlyArray<string>
     readonly machine?: string
     readonly atDesk?: () => boolean
+    /** The first `room.delete` calls fail (the network). */
+    readonly roomDeleteFailures?: number
   } = {}
 ) => Effect.gen(function*() {
+  let roomDeleteFailures = extra.roomDeleteFailures ?? 0
   const docs = new Map<string, { value: unknown; version: number }>([["herdr-app", { value: layout, version: 1 }]])
   const coreEvents = yield* Queue.unbounded<CoreEvent>()
   const chatEvents = yield* Queue.unbounded<ChatEvent>()
@@ -103,13 +107,20 @@ const setupWith = (
     connected: Effect.succeed([]),
     states: Effect.succeed([]),
     call: (_adapter: string, method: string, params: any) =>
-      Queue.offer(calls, { method, params }).pipe(Effect.as(
+      Queue.offer(calls, { method, params }).pipe(
+        Effect.andThen(
+          method === "room.delete" && roomDeleteFailures-- > 0
+            ? Effect.fail(new RpcError({ code: -32603, message: "network: ECONNRESET" }))
+            : Effect.void
+        ),
+        Effect.as(
         method === "room.ensure"
           ? { room: params.room ?? RoomId.make(`room-${params.name}`), created: params.room === undefined }
           : method === "thread.ensure"
           ? { thread: params.thread ?? ThreadId.make(`thread-${params.name}`), created: params.thread === undefined }
           : { message: "m1" }
-      )),
+        )
+      ),
     notify: (_adapter: string, method: string, params: any) => Queue.offer(calls, { method, params }).pipe(Effect.asVoid),
     events: Stream.fromQueue(chatEvents)
   } as unknown as Chat["Service"]
@@ -121,7 +132,7 @@ const setupWith = (
     core,
     agents,
     hooks: Stream.fromQueue(hooks),
-    ...extra,
+    ...(({ roomDeleteFailures: _, ...rest }) => rest)(extra),
     app: {
       closeTab: (id) => Queue.offer(closedTabs, id).pipe(Effect.asVoid),
       newTab: (tab) =>
@@ -633,6 +644,34 @@ describe("closed tabs and deleted threads", () => {
       while ((yield* Queue.size(env.calls)) > 0) calls.push(yield* env.take)
       return calls
     })
+
+  it.effect("keeps a closed space's room when deleting it fails, and the next sync deletes it", () =>
+    Effect.gen(function*() {
+      const env = yield* setupWith({ roomDeleteFailures: 1 })
+      env.docs.set("herdr-app", { value: twoSpaces, version: 1 })
+      yield* Queue.offer(env.coreEvents, { _tag: "snapshot", seq: 1, terminals: [terminal("t1", { template: "claude" })] })
+      yield* Queue.offer(env.chatEvents, { _tag: "adapter.connected", adapter: "discord", info: { name: "d", version: "0" }, capabilities })
+      yield* Effect.all(Array.from({ length: 5 }, () => env.take)) // 2 rooms, 3 threads
+      yield* Effect.yieldNow
+      const rooms = () => Object.keys((env.docs.get(Store.docName)?.value as Store.State).adapters.discord!.rooms).sort()
+      assert.deepStrictEqual(rooms(), ["sp1", "sp2"])
+      // sp2 closes; its room.delete fails: the room stays in the store.
+      const roomDelete = Effect.gen(function*() {
+        while (true) {
+          const call = yield* env.take
+          if (call.method === "room.delete") return call.params.room
+        }
+      })
+      yield* relayout(env, { spaces: [layout.spaces[0]!] }, 2)
+      assert.strictEqual(yield* roomDelete, "room-web")
+      yield* drain(env)
+      assert.deepStrictEqual(rooms(), ["sp1", "sp2"])
+      // The next sync tries again, and then it is gone.
+      yield* relayout(env, { spaces: [layout.spaces[0]!] }, 3)
+      assert.strictEqual(yield* roomDelete, "room-web")
+      yield* drain(env)
+      assert.deepStrictEqual(rooms(), ["sp1"])
+    }))
 
   it.effect("archives the threads of closed tabs, deletes the room of a closed space, and sweeps after a week", () =>
     Effect.gen(function*() {

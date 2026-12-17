@@ -372,8 +372,11 @@ const handlers = (): Peer.Handlers<typeof BridgeToAdapter> => ({
     Effect.gen(function*() {
       const s = yield* current()
       const name = topics.rooms.get(room) ?? room
+      // Forgotten only once deleted: a failure (the network) leaves it known, and the bridge retries.
+      yield* telegram("deleteForumTopic", { chat_id: s.config.group, message_thread_id: Number(room) }).pipe(
+        Effect.tapError((error) => Effect.logWarning(`cannot delete topic ${name} (${room}): ${error.message}`))
+      )
       topics.forgetTopic(room)
-      yield* telegram("deleteForumTopic", { chat_id: s.config.group, message_thread_id: Number(room) })
       yield* Effect.logInfo(`deleted topic ${name}`)
       return {}
     }),

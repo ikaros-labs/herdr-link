@@ -56,6 +56,10 @@ change the config or the chat protocol). Where it's heading:
   folder name and makes `~/<it>`. The ForceReply prompt is deleted as
   soon as it is answered, skipped or cancelled, and the wizard's own text no
   longer repeats its question.
+- A closed space's room whose deletion fails (a network error) stays in the
+  bridge's store and the next sync deletes it, instead of being dropped and
+  logged as deleted; the Telegram adapter forgets a topic only once it is
+  really deleted.
 - Telegram wizards know where they are. `/space` in a space's topic offers
   "Close this space" first (as `/exit`: at once with one tab, else a confirm
   listing them), with no picker of the other spaces. `/tab` offers "Close tab

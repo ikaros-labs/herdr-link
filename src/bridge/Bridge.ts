@@ -325,8 +325,20 @@ export const run = Effect.fnUntraced(function*(options: {
         const liveSpaces = new Set(spaces.map((space) => space.id))
         for (const [spaceId, room] of Object.entries(rooms)) {
           if (liveSpaces.has(spaceId)) continue
+          // Gone already (NotFound) counts as deleted; any other failure keeps the room
+          // for the next sync to try again, so a hiccup never leaves it behind.
+          const deleted = yield* chat.call(adapter, "room.delete", { room: RoomId.make(room) }).pipe(
+            Effect.as(true),
+            Effect.catch((error) =>
+              error._tag === "RpcError" && error.code === ErrorCode.NotFound
+                ? Effect.succeed(true)
+                : Effect.logWarning(`cannot delete the room of closed space ${spaceId} (${error.message}); the next sync retries`).pipe(
+                  Effect.as(false)
+                )
+            )
+          )
+          if (!deleted) continue
           delete rooms[spaceId]
-          yield* chat.call(adapter, "room.delete", { room: RoomId.make(room) }).pipe(Effect.ignore)
           yield* Effect.logInfo(`deleted the room of closed space ${spaceId}`)
         }
       }
