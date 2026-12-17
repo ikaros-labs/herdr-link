@@ -10,7 +10,7 @@
  * Folders: never the home folder itself, nothing outside it (symlinks
  * resolved), no hidden ones.
  */
-import { readdirSync, realpathSync, statSync } from "node:fs"
+import { existsSync, readdirSync, realpathSync, statSync } from "node:fs"
 import { basename, join, relative, sep } from "node:path"
 import type { Action } from "../../protocol/Chat.ts"
 import { ActionId } from "../../protocol/Chat.ts"
@@ -115,7 +115,7 @@ export interface Wizard {
 
 export type Effect =
   | { readonly kind: "ask"; readonly prompt: string }
-  /** `make`: the folder is new (`~/spaces/<typed>`); the adapter makes it first. */
+  /** `make`: the folder is new (`~/<typed>`); the adapter makes it first. */
   | { readonly kind: "create"; readonly name: string; readonly folder: string; readonly make: boolean; readonly task?: string }
   | { readonly kind: "closeSpace"; readonly topic: string }
   | { readonly kind: "newTab"; readonly topic: string }
@@ -149,8 +149,8 @@ const button = (wizard: Wizard, action: string, label: string, style?: Action["s
   ...(style === undefined ? {} : { style })
 })
 
-/** Where "🆕 New folder…" puts a typed folder name. */
-export const newFolderIn = (home: string) => join(realpathSync(home), "spaces")
+/** Where "🆕 New folder…" puts a typed folder name: right in home. */
+export const newFolderIn = (home: string) => realpathSync(home)
 
 /**
  * A space's name for a folder: its own (sanitized), or with `-2`, `-3`… when a
@@ -451,9 +451,12 @@ export const typed = (wizard: Wizard, text: string, ctx: Context): Outcome => {
     const name = folderName(text)
     if (name === "") return go(wizard, step, { kind: "ask", prompt: "That has no letters or digits; another?" })
     if (step.kind === "newFolder") {
-      // An existing ~/spaces/<name> is used as it is.
+      // ~/<name>: an existing folder is used as it is; a file of that name is no folder.
       const folder = join(newFolderIn(ctx.home), name)
-      return go(wizard, nameStep(folder, insideHome(folder, ctx.home) === undefined, ctx), askName)
+      if (existsSync(folder) && insideHome(folder, ctx.home) === undefined) {
+        return go(wizard, step, { kind: "ask", prompt: `~/${name} is not a folder; another name?` })
+      }
+      return go(wizard, nameStep(folder, !existsSync(folder), ctx), askName)
     }
     return go(wizard, { kind: "task", name: freeName(name, ctx.spaces), folder: step.folder, make: step.make }, askTask)
   }

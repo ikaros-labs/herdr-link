@@ -650,7 +650,7 @@ const run = Effect.gen(function*() {
       } else if (effect?.kind === "create") {
         const agent = s.agents[0]
         if (effect.make) {
-          // "🆕 New folder…": ~/spaces/<typed>, checked to stay inside home by the wizard.
+          // "🆕 New folder…": ~/<typed>, sanitized by the wizard (one plain folder in home).
           yield* Effect.try({ try: () => mkdirSync(effect.folder, { recursive: true }), catch: (error) => rpcError(ErrorCode.InternalError, String(error)) })
         }
         const made = yield* peer.request("space.create", {

@@ -17,8 +17,9 @@ change the config or the chat protocol). Where it's heading:
   program name is looked up on PATH, `~/.local/bin` and the login shell; Claude
   Code's "trust this folder?" is answered yes under the home folder
   ([configuration](docs/configuration.md#layout)).
-- `/space new name` without a folder: `~/<name>` when that folder exists,
-  else `~/spaces/<name>` (made); `space.create`'s `folder` is optional too.
+- `/space new name` without a folder: `~/<name>`, used if it exists and made
+  if not (the name sanitized: one plain folder in home, never hidden, never
+  home itself); `space.create`'s `folder` is optional too.
 - Capability `archive: false`: a closed tab's thread is deleted at once
   instead of moving to the archive room.
 - `TELEGRAM_API_BASE` (listed in the section's `env`) points the Telegram
@@ -52,7 +53,7 @@ change the config or the chat protocol). Where it's heading:
 - Telegram `/space` → New space asks the folder first, then the name: the
   folder's own name is offered as a button (`-2`, `-3`… when a space has it)
   and another can be typed; then the optional task. "🆕 New folder…" asks a
-  folder name and makes `~/spaces/<it>`. The ForceReply prompt is deleted as
+  folder name and makes `~/<it>`. The ForceReply prompt is deleted as
   soon as it is answered, skipped or cancelled, and the wizard's own text no
   longer repeats its question.
 - Telegram wizards know where they are. `/space` in a space's topic offers

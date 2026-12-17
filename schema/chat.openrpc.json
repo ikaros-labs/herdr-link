@@ -804,7 +804,7 @@
           "schema": {
             "type": "string",
             "minLength": 1,
-            "description": "Where its terminals start; `~` is the home folder. Default: `~/<name>` when that folder exists, else `~/spaces/<name>` (made)."
+            "description": "Where its terminals start; `~` is the home folder. Default: `~/<name>` (the name sanitized), used if it exists, else made."
           }
         },
         {

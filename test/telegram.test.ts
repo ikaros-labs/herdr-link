@@ -157,7 +157,7 @@ describe("/help and the / menu", () => {
     assert.strictEqual(topic[1], "`/tab new [name] [task]` — open another Claude tab in this space, e.g. `/tab new review check the README`")
     assert.strictEqual(elsewhere[0], "**Spaces**: just send /space for buttons: make one (folder, then name), close one, list them")
     assert.include(elsewhere[1]!, "new topic in the group = a new space")
-    assert.include(elsewhere[1]!, "`~/spaces/<name>`")
+    assert.include(elsewhere[1]!, "`~/<name>` (made if missing)")
     for (const lines of [topic, elsewhere]) {
       assert.isAtMost(lines.length, 25)
       const text = lines.join("\n")
@@ -200,8 +200,8 @@ describe("buttons and @bot", () => {
   it("one button per row; two short ones share a row", () => {
     const rows = (labels: Array<string>) => buttonRows(labels, (l) => l)
     assert.deepStrictEqual(rows(["➕ New space", "✖️ Close a space", "📋 List", "Cancel"]), [["➕ New space"], ["✖️ Close a space"], ["📋 List", "Cancel"]])
-    assert.deepStrictEqual(rows(["🆕 New folder ~/spaces/x", "📁 api", "📁 web", "📁 docs", "◀", "▶", "✅ Use this folder", "⬆ Up", "Cancel"]), [
-      ["🆕 New folder ~/spaces/x"], ["📁 api", "📁 web"], ["📁 docs", "◀"], ["▶"], ["✅ Use this folder"], ["⬆ Up", "Cancel"]
+    assert.deepStrictEqual(rows(["🆕 New folder…", "📁 api", "📁 web", "📁 docs", "◀", "▶", "✅ Use this folder", "⬆ Up", "Cancel"]), [
+      ["🆕 New folder…"], ["📁 api", "📁 web"], ["📁 docs", "◀"], ["▶"], ["✅ Use this folder"], ["⬆ Up", "Cancel"]
     ])
     assert.deepStrictEqual(rows(["Close it", "⬅ Back"]), [["Close it", "⬅ Back"]])
     assert.deepStrictEqual(rows(["Allow", "Allow always", "Deny"]), [["Allow"], ["Allow always"], ["Deny"]])

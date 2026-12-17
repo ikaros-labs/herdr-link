@@ -132,7 +132,7 @@ adapters. Each port is an Effect `Context.Service`; tests use fakes.
   the state in memory, one per chat, 10 min; folders only inside `~`,
   symlinks resolved, never `~` itself; New space: folder, then name
   (default the folder's, `-2`… if taken), then task, "🆕 New folder…" makes
-  `~/spaces/<typed>`; in a space's topic `/space` offers
+  `~/<typed>`; in a space's topic `/space` offers
   closing that space first, `/tab` the addressed tab); `/x@bot` is
   normalised to `/x` before anything else (`withoutBotName`); buttons go one
   per row, two only when both are short (`buttonRows`); an owner-made topic → `space.create` (its

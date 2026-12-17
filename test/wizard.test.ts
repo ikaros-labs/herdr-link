@@ -92,19 +92,29 @@ describe("wizard steps", () => {
     assert.strictEqual(Wizard.freeName("coordinator", spaces), "coordinator-2")
   })
 
-  it("🆕 New folder…: a typed name under ~/spaces, made at create; the space's name defaults to it", () => {
+  it("🆕 New folder…: a typed name right in ~, made at create; the space's name defaults to it", () => {
     let out = Wizard.press(Wizard.press(Wizard.start("c", 0), "new", ctx()).wizard, "nf", ctx())
     assert.strictEqual(out.wizard.step.kind, "newFolder")
     assert.deepStrictEqual(out.effect, { kind: "ask", prompt: "Name of the new folder?" })
     assert.deepStrictEqual(labels(out.wizard), ["⬅ Back", "Cancel"])
     out = Wizard.typed(out.wizard, "Skill Tree", ctx())
-    assert.deepStrictEqual(out.wizard.step, { kind: "name", folder: join(home, "spaces", "Skill-Tree"), make: true, suggested: "Skill-Tree" })
-    assert.include(Wizard.view(out.wizard, ctx()).text, "`~/spaces/Skill-Tree`")
+    assert.deepStrictEqual(out.wizard.step, { kind: "name", folder: join(home, "Skill-Tree"), make: true, suggested: "Skill-Tree" })
+    assert.include(Wizard.view(out.wizard, ctx()).text, "`~/Skill-Tree`")
     out = Wizard.press(Wizard.press(out.wizard, "un", ctx()).wizard, "skip", ctx())
-    assert.deepStrictEqual(out.effect, { kind: "create", name: "Skill-Tree", folder: join(home, "spaces", "Skill-Tree"), make: true })
-    // A folder name cannot climb out of ~/spaces.
-    const up = Wizard.typed(Wizard.press(Wizard.press(Wizard.start("c2", 0), "new", ctx()).wizard, "nf", ctx()).wizard, "../../etc", ctx())
-    assert.strictEqual((up.wizard.step as { folder: string }).folder, join(home, "spaces", "etc"))
+    assert.deepStrictEqual(out.effect, { kind: "create", name: "Skill-Tree", folder: join(home, "Skill-Tree"), make: true })
+    // One plain folder in ~: no climbing out, nothing hidden, never ~ itself.
+    const nf = Wizard.press(Wizard.press(Wizard.start("c2", 0), "new", ctx()).wizard, "nf", ctx()).wizard
+    const folderOf = (text: string) => (Wizard.typed(nf, text, ctx()).wizard.step as { folder?: string }).folder
+    assert.strictEqual(folderOf("../../etc"), join(home, "etc"))
+    assert.strictEqual(folderOf(".ssh"), join(home, "ssh"))
+    assert.strictEqual(folderOf("a/b"), join(home, "a-b"))
+    assert.isUndefined(folderOf(".."))
+    assert.isUndefined(folderOf("~"))
+    // An existing folder is used as it is (not made); a file of that name is refused.
+    assert.deepStrictEqual(Wizard.typed(nf, "mid", ctx()).wizard.step, { kind: "name", folder: join(home, "mid"), make: false, suggested: "mid" })
+    const file = Wizard.typed(nf, "file.txt", ctx())
+    assert.strictEqual(file.wizard.step.kind, "newFolder")
+    assert.deepStrictEqual(file.effect, { kind: "ask", prompt: "~/file.txt is not a folder; another name?" })
   })
 
   it("pages folders by 8 with ◀ ▶", () => {

@@ -130,17 +130,20 @@ const outgoingFiles = (paths: ReadonlyArray<string>) =>
 const expandHome = (folder: string) => folder.trim().replace(/^~(?=\/|$)/, process.env.HOME ?? "~")
 
 /**
- * A new space's folder when none is given: `~/<name>` when that folder
- * exists, else `~/spaces/<name>`, made if missing.
+ * A new space's folder when none is given: `~/<name>`, used if it exists and
+ * made if not. The name is sanitized (`folderName`): one plain folder right
+ * in home, never home itself, never hidden.
  */
 export const defaultFolder = (name: string, home = process.env.HOME ?? homedir()) =>
-  Effect.sync(() => {
-    const base = folderName(name) || "space"
-    const own = join(home, base)
-    if (statSync(own, { throwIfNoEntry: false })?.isDirectory() === true) return own
-    const made = join(home, "spaces", base)
-    mkdirSync(made, { recursive: true })
-    return made
+  Effect.try({
+    try: () => {
+      const folder = join(home, folderName(name) || "space")
+      const found = statSync(folder, { throwIfNoEntry: false })
+      if (found !== undefined && !found.isDirectory()) throw new Error(`~/${basename(folder)} exists and is not a folder`)
+      if (found === undefined) mkdirSync(folder)
+      return folder
+    },
+    catch: (error) => new RpcError({ code: ErrorCode.InvalidParams, message: error instanceof Error ? error.message : String(error) })
   })
 
 type Agents = Readonly<Record<string, Agent>>
@@ -1366,7 +1369,9 @@ export const run = Effect.fnUntraced(function*(options: {
           }
           const agent = agentName === undefined ? undefined : agents[agentName]
           if (name === "") return "Give a name."
-          const folder = given === "" ? yield* defaultFolder(name) : expandHome(given)
+          const chosen = given === "" ? yield* defaultFolder(name).pipe(Effect.result) : undefined
+          if (chosen?._tag === "Failure") return `⚠️ ${chosen.failure.message}`
+          const folder = chosen?._tag === "Success" ? chosen.success : expandHome(given)
           const result = yield* options.app.newSpace({
             name,
             folder,

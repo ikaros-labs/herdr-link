@@ -173,7 +173,7 @@ the bot's `/` menu. Nothing else to set.
   General makes, closes or lists spaces with buttons and a folder picker),
   `/exit` closes the whole space (asking first when it has several
   tabs), `/help` shows all of this. A topic you create is a new space with a Claude tab, named after the
-  topic, in `~/<name>` if that folder exists, else `~/spaces/<name>`; the
+  topic, in `~/<name>` (used if it exists, made if not); the
   message you create it with is the agent's first task. Closing the topic
   asks, then closes the space; deleting it closes the space.
 - **Use the control room:** DM the bot a task and pick a space; a new tab
@@ -182,7 +182,7 @@ the bot's `/` menu. Nothing else to set.
   answers).
 - **Commands:** `/status` anywhere, `/screen` in a tab's channel, `/space new
   name [folder] [agent] [task]` for a new herdr space (the folder defaults to
-  `~/<name>` if it exists, else `~/spaces/<name>`).
+  `~/<name>`, used if it exists, made if not).
 
 ## At the computer
 

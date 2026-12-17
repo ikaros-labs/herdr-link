@@ -23,7 +23,7 @@ export const specs = (agents: Readonly<Record<string, Agent>>): ReadonlyArray<Co
       { name: "name", description: "Space name", type: "string", required: true },
       {
         name: "folder",
-        description: "Folder its terminals start in, e.g. ~/Projects/api (default ~/<name> if it exists, else ~/spaces/<name>)",
+        description: "Folder its terminals start in, e.g. ~/Projects/api (default ~/<name>, made if missing)",
         type: "string",
         required: false
       },

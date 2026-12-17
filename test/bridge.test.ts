@@ -828,7 +828,7 @@ describe("new tabs from the platform and commands", () => {
       })
    
 
-      // No folder: ~/<name> when it exists, else ~/spaces/<name>; a word that is no path is the agent or the task.
+      // No folder: ~/<name>, used if it exists, made if not; a word that is no path is the agent or the task.
       const home = yield* Effect.sync(() => mkdtempSync(join(tmpdir(), "home-")))
       const realHome = process.env.HOME
       process.env.HOME = home
@@ -836,12 +836,18 @@ describe("new tabs from the platform and commands", () => {
         yield* command("space new", { name: "zz-x", folder: "claude", task: "go" })
         assert.deepStrictEqual((yield* Queue.take(env.appCalls)).params, {
           name: "zz-x",
-          folder: join(home, "spaces", "zz-x"),
+          folder: join(home, "zz-x"),
           tab: "claude",
           argv: ["claude"],
           task: "go"
         })
-        assert.isTrue(statSync(join(home, "spaces", "zz-x")).isDirectory())
+        assert.isTrue(statSync(join(home, "zz-x")).isDirectory())
+        // Sanitized: nothing hidden, nothing outside home, never home itself; a file is refused.
+        assert.strictEqual(yield* Bridge.defaultFolder(".hidden", home), join(home, "hidden"))
+        assert.strictEqual(yield* Bridge.defaultFolder("../../etc", home), join(home, "etc"))
+        assert.strictEqual(yield* Bridge.defaultFolder("..", home), join(home, "space"))
+        writeFileSync(join(home, "afile"), "")
+        assert.match((yield* Effect.flip(Bridge.defaultFolder("afile", home))).message, /exists and is not a folder/)
         mkdirSync(join(home, "mine"))
         yield* command("space new", { name: "mine", folder: "fix", task: "it" })
         assert.deepStrictEqual((yield* Queue.take(env.appCalls)).params, { name: "mine", folder: join(home, "mine"), task: "fix it" })
