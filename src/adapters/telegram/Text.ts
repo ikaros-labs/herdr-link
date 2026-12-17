@@ -146,3 +146,33 @@ export const menu = (specs: ReadonlyArray<CommandSpec>) => {
     description: description.slice(0, 256)
   }))
 }
+
+/** A label short enough to share a row with another (phones cut longer ones in a row of two). */
+export const shortLabel = 10
+
+/**
+ * Buttons in rows for a phone: one per row, except two short ones in a row
+ * (◀ ▶, Skip · Cancel, Close it · Back).
+ */
+export const buttonRows = <A>(buttons: ReadonlyArray<A>, label: (button: A) => string): Array<Array<A>> => {
+  const rows: Array<Array<A>> = []
+  const short = (button: A) => [...label(button)].length <= shortLabel
+  for (const button of buttons) {
+    const last = rows.at(-1)
+    if (last !== undefined && last.length === 1 && short(last[0]!) && short(button)) last.push(button)
+    else rows.push([button])
+  }
+  return rows
+}
+
+/**
+ * A command as if typed without the bot's name: `/screen@this_bot x` →
+ * `/screen x` (Telegram adds the name from the `/` menu in groups), so every
+ * command behaves the same either way. Undefined for one addressed to another bot.
+ */
+export const withoutBotName = (text: string, bot: string): string | undefined => {
+  const head = /^\/(\w+)@(\w+)/.exec(text.trimStart())
+  if (head === null) return text
+  if (head[2]!.toLowerCase() !== bot.toLowerCase()) return undefined
+  return `/${head[1]}${text.trimStart().slice(head[0].length)}`
+}

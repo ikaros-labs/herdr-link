@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest"
 import { allSpecs, helpText, menuOf } from "../src/adapters/telegram/Help.ts"
-import { menu, parseCommand, toHtml, usage } from "../src/adapters/telegram/Text.ts"
+import { buttonRows, menu, parseCommand, toHtml, usage, withoutBotName } from "../src/adapters/telegram/Text.ts"
 import { specs as commandSpecs } from "../src/bridge/Commands.ts"
 import { exitPlan, isTab, labelled, ownCommand, topicOf, Topics } from "../src/adapters/telegram/Topics.ts"
 import type { CommandSpec } from "../src/protocol/Chat.ts"
@@ -193,5 +193,27 @@ describe("/help and the / menu", () => {
   it("is one of the adapter's own commands, with or without the bot's name", () => {
     assert.deepStrictEqual(ownCommand("/help@herdr_bot", "herdr_bot"), { name: "help", sub: "", rest: "" })
     assert.isUndefined(ownCommand("/helpme", "herdr_bot"))
+  })
+})
+
+describe("buttons and @bot", () => {
+  it("one button per row; two short ones share a row", () => {
+    const rows = (labels: Array<string>) => buttonRows(labels, (l) => l)
+    assert.deepStrictEqual(rows(["➕ New space", "✖️ Close a space", "📋 List", "Cancel"]), [["➕ New space"], ["✖️ Close a space"], ["📋 List", "Cancel"]])
+    assert.deepStrictEqual(rows(["🆕 New folder ~/spaces/x", "📁 api", "📁 web", "📁 docs", "◀", "▶", "✅ Use this folder", "⬆ Up", "Cancel"]), [
+      ["🆕 New folder ~/spaces/x"], ["📁 api", "📁 web"], ["📁 docs", "◀"], ["▶"], ["✅ Use this folder"], ["⬆ Up", "Cancel"]
+    ])
+    assert.deepStrictEqual(rows(["Close it", "⬅ Back"]), [["Close it", "⬅ Back"]])
+    assert.deepStrictEqual(rows(["Allow", "Allow always", "Deny"]), [["Allow"], ["Allow always"], ["Deny"]])
+  })
+
+  it("every command behaves the same with this bot's name, and one for another bot is not ours", () => {
+    for (const command of ["/space", "/space new api ~/p", "/tab", "/tab new x fix it", "/tab close", "/tabs", "/exit", "/help", "/screen", "/status", "/compact"]) {
+      const [head, ...rest] = command.split(" ")
+      assert.strictEqual(withoutBotName([`${head}@Herdr_Bot`, ...rest].join(" "), "herdr_bot"), command)
+      assert.strictEqual(withoutBotName(command, "herdr_bot"), command)
+    }
+    assert.isUndefined(withoutBotName("/space@other_bot", "herdr_bot"))
+    assert.strictEqual(withoutBotName("plain text @herdr_bot", "herdr_bot"), "plain text @herdr_bot")
   })
 })

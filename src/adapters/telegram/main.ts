@@ -42,7 +42,7 @@ import { AdapterToBridge, BridgeToAdapter } from "../../protocol/Methods.ts"
 import * as Peer from "../../protocol/Peer.ts"
 import * as StdioTransport from "../../protocol/StdioTransport.ts"
 import { helpText, menuOf } from "./Help.ts"
-import { parseCommand, toHtml } from "./Text.ts"
+import { buttonRows, parseCommand, toHtml, withoutBotName } from "./Text.ts"
 import { exitHint, exitPlan, isTab, labelled, ownCommand, topicOf, Topics } from "./Topics.ts"
 import * as Wizard from "./Wizard.ts"
 
@@ -56,7 +56,6 @@ type Config = typeof Config.Type
 const version = "0.0.1"
 const maxText = 4096
 const maxActions = 24
-const buttonsPerRow = 3
 /** Telegram's limit for callback data. Longer action ids are mapped to short keys. */
 const maxCallbackBytes = 64
 /** Waits for a rate limit up to this long; longer ones fail the call (the bridge times out at 30 s). */
@@ -260,13 +259,11 @@ const renameTopic = (s: Session, topic: string, name: string) =>
     )
 
 const keyboard = (actions: ReadonlyArray<Action>) => {
-  const rows: Array<Array<{ text: string; callback_data: string }>> = []
-  actions.slice(0, maxActions).forEach((action, index) => {
-    if (index % buttonsPerRow === 0) rows.push([])
+  const buttons = actions.slice(0, maxActions).map((action) => {
     const emoji = action.emoji?.kind === "unicode" ? `${action.emoji.value} ` : ""
-    rows.at(-1)!.push({ text: `${emoji}${action.label}`, callback_data: callbackData(action.id) })
+    return { text: `${emoji}${action.label}`, callback_data: callbackData(action.id) }
   })
-  return { inline_keyboard: rows }
+  return { inline_keyboard: buttonRows(buttons, (button) => button.text) }
 }
 
 const cannotParse = (error: unknown) => error instanceof Peer.RpcError && /can't parse entities/i.test(error.message)
@@ -591,7 +588,8 @@ const run = Effect.gen(function*() {
       name,
       tabs: topics.in(topic).map(([thread, tab]) => ({ thread, label: tab.label, ...(tab.state === undefined ? {} : { state: tab.state }) }))
     })),
-    link: (topic) => `https://t.me/c/${s.config.group.replace(/^-100/, "")}/${topic}`
+    link: (topic) => `https://t.me/c/${s.config.group.replace(/^-100/, "")}/${topic}`,
+    current: (topic) => topics.route(topic)
   })
 
   const showWizard = (s: Session, open: OpenWizard) => {
@@ -610,7 +608,7 @@ const run = Effect.gen(function*() {
     })
 
   /** `/space` (or `/tab` in a space's topic) without arguments: one message, edited step by step. */
-  const startWizard = (s: Session, message: TgMessage, topic?: string) =>
+  const startWizard = (s: Session, message: TgMessage, where: { readonly here?: string; readonly tabs?: string } = {}) =>
     Effect.gen(function*() {
       const key = chatKey(message)
       const old = wizards.get(key)
@@ -620,7 +618,7 @@ const run = Effect.gen(function*() {
         old.wizard = { ...old.wizard, step: { kind: "cancelled" } }
         yield* showWizard(s, old).pipe(Effect.ignore)
       }
-      const wizard = Wizard.start((nextWizard++).toString(36), Date.now(), topic)
+      const wizard = Wizard.start((nextWizard++).toString(36), Date.now(), where)
       const base: Record<string, unknown> = {
         chat_id: message.chat.id,
         ...(message.is_topic_message === true && message.message_thread_id !== undefined ? { message_thread_id: message.message_thread_id } : {})
@@ -717,7 +715,7 @@ const run = Effect.gen(function*() {
       const reply = (text: string, actions?: ReadonlyArray<Action>) => replyIn(s, topic, message.message_id, text, actions)
       if (!topics.rooms.has(topic)) return yield* reply("Use /tab in a space's topic.")
       const current = topics.route(topic)
-      if (command === "tab" && sub === "") return yield* startWizard(s, message, topic)
+      if (command === "tab" && sub === "") return yield* startWizard(s, message, { tabs: topic })
       if (command === "tabs" || sub === "list") {
         const tabs = topics.in(topic)
         if (tabs.length === 0) return yield* reply("No tabs here. /tab new opens one.")
@@ -851,8 +849,11 @@ const run = Effect.gen(function*() {
         }
         if (message.forum_topic_closed !== undefined) return yield* topicClosed(s, topicId)
       }
-      const text = message.text ?? message.caption ?? ""
       const isCommand = message.text !== undefined && message.entities?.[0]?.type === "bot_command" && message.entities[0].offset === 0
+      // `/x@this_bot` is `/x`; a command for another bot is not ours (nor its agents').
+      const bare = isCommand ? withoutBotName(message.text!, s.me.username ?? "") : undefined
+      if (isCommand && bare === undefined) return
+      const text = bare ?? message.text ?? message.caption ?? ""
       const own = isCommand ? ownCommand(text, s.me.username ?? "") : undefined
       // A wizard's typed answer (its name, its task): never a command, never forwarded.
       if (!isCommand && message.text !== undefined && (yield* wizardTyped(s, message, text))) return
@@ -896,14 +897,17 @@ const run = Effect.gen(function*() {
       if (where.kind === "direct") place = { kind: "direct" }
       else if (topics.rooms.has(where.topic)) {
         const tab = topics.route(where.topic, replyTo)
-        if (tab === undefined) {
+        if (tab === undefined && !isCommand) {
           return yield* replyIn(s, where.topic, message.message_id, "No tab in this space yet: /tab new opens one.")
         }
-        place = { kind: "thread", thread: ThreadId.make(tab) }
+        place = { kind: "thread", thread: ThreadId.make(tab ?? where.topic) }
       } else place = { kind: "thread", thread: ThreadId.make(where.topic) } // not a space's topic: the bridge ignores it
 
       if (isCommand) {
-        if (isWizardCommand(text, s)) return yield* startWizard(s, message)
+        if (isWizardCommand(text, s)) {
+          // In a space's topic, the menu offers to close this space first.
+          return yield* startWizard(s, message, where.kind === "topic" && topics.rooms.has(where.topic) ? { here: where.topic } : {})
+        }
         const parsed = parseCommand(text, s.commands, s.me.username ?? "")
         const reply = (answer: string) =>
           sendText({ ...target(s, place), reply_parameters: { message_id: message.message_id, allow_sending_without_reply: true } }, answer)

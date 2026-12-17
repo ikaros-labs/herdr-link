@@ -130,7 +130,7 @@ describe("wizard steps", () => {
   })
 
   it("/tab in a topic: new tab, close one (picker), list", () => {
-    const w = Wizard.start("h", 0, "20")
+    const w = Wizard.start("h", 0, { tabs: "20" })
     assert.deepStrictEqual(ids(w), ["tnew", "tclose", "tlist", "x"])
     assert.deepStrictEqual(Wizard.press(w, "tnew", ctx()).effect, { kind: "newTab", topic: "20" })
     const picker = Wizard.press(w, "tclose", ctx()).wizard
@@ -146,6 +146,44 @@ describe("wizard steps", () => {
     assert.strictEqual(Wizard.press(w, "x", ctx()).wizard.step.kind, "cancelled")
     assert.strictEqual(Wizard.press(w, "yes", ctx()).wizard, w)
     assert.strictEqual(Wizard.press(w, "o0", ctx()).wizard, w)
+  })
+
+  it("/space in a space's topic: Close this space first, as /exit (at once with one tab)", () => {
+    const one = Wizard.start("j", 0, { here: "19" })
+    assert.deepStrictEqual(labels(one), ["✖️ Close this space (coordin…)", "➕ New space", "📋 List", "Cancel"])
+    assert.notInclude(ids(one), "close") // no picker of the other spaces here
+    const out = Wizard.press(one, "closehere", ctx())
+    assert.deepStrictEqual(out.effect, { kind: "closeSpace", topic: "19" })
+    assert.strictEqual(Wizard.view(out.wizard, ctx()).text, "✖️ Closed **coordinator**.")
+    // Two tabs: a confirm listing them; Back returns to this menu.
+    const two = Wizard.press(Wizard.start("k", 0, { here: "20" }), "closehere", ctx())
+    assert.isUndefined(two.effect)
+    assert.include(Wizard.view(two.wizard, ctx()).text, "end its 2 tabs?")
+    assert.deepStrictEqual(ids(two.wizard), ["yes", "menu"])
+    assert.strictEqual(Wizard.press(two.wizard, "menu", ctx()).wizard.step.kind, "menu")
+    assert.deepStrictEqual(Wizard.press(two.wizard, "yes", ctx()).effect, { kind: "closeSpace", topic: "20" })
+    // In the DM or General (no here), the menu keeps the picker.
+    assert.deepStrictEqual(labels(Wizard.start("l", 0)), ["➕ New space", "✖️ Close a space", "📋 List", "Cancel"])
+    assert.deepStrictEqual(ids(Wizard.press(Wizard.press(Wizard.start("m", 0), "close", ctx()).wizard, "s1", ctx()).wizard), ["yes", "close"])
+  })
+
+  it("/tab: Close tab <the addressed one> first, Other tab… for the picker", () => {
+    const at = (thread: string | undefined): Wizard.Context => ({ ...ctx(), current: () => thread })
+    const w = Wizard.start("n", 0, { tabs: "20" })
+    assert.deepStrictEqual(Wizard.view(w, at("20:b")).actions.map((a) => a.label), ["➕ New tab", "✖️ Close tab ✳️two", "Other tab…", "📋 Tabs", "Cancel"])
+    assert.deepStrictEqual(Wizard.press(w, "tcur", at("20:b")).effect, { kind: "closeTab", thread: "20:b" })
+    assert.strictEqual(Wizard.press(w, "tclose", at("20:b")).wizard.step.kind, "tabClose")
+    // One tab: no Other tab…
+    const one = Wizard.start("o", 0, { tabs: "19" })
+    assert.deepStrictEqual(Wizard.view(one, at("19:a")).actions.map((a) => a.label), ["➕ New tab", "✖️ Close tab ✳️1", "📋 Tabs", "Cancel"])
+  })
+
+  it("keeps labels phone-sized", () => {
+    assert.strictEqual(Wizard.short("x".repeat(40)).length, Wizard.maxLabel)
+    const long = { ...ctx(), spaces: [{ topic: "9", name: "a-very-long-space-name-indeed-yes", tabs: [] }] }
+    for (const w of [Wizard.start("p", 0, { here: "9" }), Wizard.press(Wizard.start("q", 0), "close", long).wizard]) {
+      for (const action of Wizard.view(w, long).actions) assert.isAtMost([...action.label].length, Wizard.maxLabel)
+    }
   })
 
   it("keeps every button's data within Telegram's 64 bytes", () => {

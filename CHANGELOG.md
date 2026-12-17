@@ -49,6 +49,16 @@ change the config or the chat protocol). Where it's heading:
   as the typed shortcut. Inside a space's topic, `/tab` alone gives New tab /
   Close a tab / Tabs. Only the owner's taps count; a wizard expires after 10
   minutes, one per chat.
+- Telegram wizards know where they are. `/space` in a space's topic offers
+  "Close this space" first (as `/exit`: at once with one tab, else a confirm
+  listing them), with no picker of the other spaces. `/tab` offers "Close tab
+  <the one you talk to>", plus "Other tab…" for the picker.
+- Telegram buttons go one per row (two short ones share a row), so phones no
+  longer cut their labels; wizard labels stay under 30 characters.
+- Telegram commands sent with the bot's name (`/tab@bot`, from the `/` menu in
+  a group) act exactly as without it. A command for another bot is ignored,
+  never forwarded to an agent, and commands now work in a space whose topic
+  has no tab yet.
 - Telegram commands work in the group's General topic too (`/space new`,
   `/status`, `/space@bot …`), answered there.
 

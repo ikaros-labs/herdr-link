@@ -81,6 +81,8 @@ export interface Context {
   readonly spaces: ReadonlyArray<Space>
   /** A link to a topic, or undefined. */
   readonly link: (topic: string) => string | undefined
+  /** The tab the owner's next message in a topic goes to (the last addressed), if any. */
+  readonly current?: (topic: string) => string | undefined
   readonly now: number
 }
 
@@ -92,7 +94,7 @@ export type Step =
   | { readonly kind: "creating"; readonly name: string }
   | { readonly kind: "created"; readonly name: string; readonly folder: string; readonly topic?: string }
   | { readonly kind: "close"; readonly page: number; readonly topics: ReadonlyArray<string> }
-  | { readonly kind: "confirm"; readonly topic: string }
+  | { readonly kind: "confirm"; readonly topic: string; readonly back: "menu" | "close" }
   | { readonly kind: "closed"; readonly name: string }
   | { readonly kind: "list" }
   | { readonly kind: "tabs"; readonly topic: string }
@@ -106,6 +108,8 @@ export interface Wizard {
   readonly id: string
   readonly step: Step
   readonly expires: number
+  /** The space topic the wizard was opened in, if any: its menu offers to close that space. */
+  readonly here?: string
 }
 
 export type Effect =
@@ -119,15 +123,27 @@ export type Effect =
 export const finished = (step: Step) =>
   ["created", "closed", "said", "cancelled", "expired"].includes(step.kind)
 
-export const start = (id: string, now: number, topic?: string): Wizard => ({
+/**
+ * A new wizard: `/space` (in a space's topic: `here`) or `/tab` (`tabs`: the
+ * topic whose tabs it handles).
+ */
+export const start = (id: string, now: number, where: { readonly here?: string; readonly tabs?: string } = {}): Wizard => ({
   id,
-  step: topic === undefined ? { kind: "menu" } : { kind: "tabs", topic },
-  expires: now + lifetime
+  step: where.tabs === undefined ? { kind: "menu" } : { kind: "tabs", topic: where.tabs },
+  expires: now + lifetime,
+  ...(where.here === undefined ? {} : { here: where.here })
 })
+
+/** Button labels short enough for a phone, one per row (Telegram cuts longer ones with "…"). */
+export const maxLabel = 30
+export const short = (text: string, max = maxLabel) => {
+  const chars = [...text]
+  return chars.length <= max ? text : `${chars.slice(0, max - 1).join("")}…`
+}
 
 const button = (wizard: Wizard, action: string, label: string, style?: Action["style"]): Action => ({
   id: ActionId.make(`w:${wizard.id}:${action}`),
-  label,
+  label: short(label),
   ...(style === undefined ? {} : { style })
 })
 
@@ -150,11 +166,25 @@ export const view = (wizard: Wizard, ctx: Context): { readonly text: string; rea
     return link === undefined ? `**${name}**` : `[${name}](${link})`
   }
   switch (step.kind) {
-    case "menu":
+    case "menu": {
+      const sp = wizard.here === undefined ? undefined : space(wizard.here)
+      if (sp !== undefined) {
+        // In a space's topic: closing this one comes first; no picker of the others.
+        return {
+          text: `**${sp.name}**: what would you like to do?`,
+          actions: [
+            button(wizard, "closehere", `✖️ Close this space (${short(sp.name, 8)})`, "danger"),
+            button(wizard, "new", "➕ New space"),
+            button(wizard, "list", "📋 List"),
+            cancel
+          ]
+        }
+      }
       return {
         text: "**Spaces**: what would you like to do?",
         actions: [button(wizard, "new", "➕ New space"), button(wizard, "close", "✖️ Close a space"), button(wizard, "list", "📋 List"), cancel]
       }
+    }
     case "name":
       return { text: "➕ **New space**\nSend its name as your next message.", actions: [cancel] }
     case "folder": {
@@ -165,7 +195,7 @@ export const view = (wizard: Wizard, ctx: Context): { readonly text: string; rea
         text: `➕ **${step.name}**: which folder?\n📂 \`${shown(step.dir, ctx.home)}\`${step.entries.length === 0 ? " (no folders inside)" : ""}`,
         actions: [
           button(wizard, "d", fallback.label),
-          ...step.entries.map((path, index) => button(wizard, `o${index}`, `📁 ${path.split(sep).at(-1)!.slice(0, 28)}`)),
+          ...step.entries.map((path, index) => button(wizard, `o${index}`, `📁 ${path.split(sep).at(-1)!}`)),
           ...(step.page > 0 ? [button(wizard, "p-", "◀")] : []),
           ...(step.page < pages - 1 ? [button(wizard, "p+", "▶")] : []),
           ...(atHome ? [] : [button(wizard, "use", "✅ Use this folder", "success"), button(wizard, "up", "⬆ Up")]),
@@ -201,7 +231,7 @@ export const view = (wizard: Wizard, ctx: Context): { readonly text: string; rea
       if (sp === undefined) return { text: "That space is gone already.", actions: [button(wizard, "menu", "⬅ Back")] }
       return {
         text: [`Close **${sp.name}**${sp.tabs.length === 0 ? "" : ` and end its ${sp.tabs.length === 1 ? "tab" : `${sp.tabs.length} tabs`}`}?`, ...sp.tabs.map((tab) => `• ${tabLine(tab)}`)].join("\n"),
-        actions: [button(wizard, "yes", "Close it", "danger"), button(wizard, "close", "⬅ Back")]
+        actions: [button(wizard, "yes", "Close it", "danger"), button(wizard, step.back, "⬅ Back")]
       }
     }
     case "closed":
@@ -217,9 +247,19 @@ export const view = (wizard: Wizard, ctx: Context): { readonly text: string; rea
       }
     case "tabs": {
       const sp = space(step.topic)
+      const tabs = sp?.tabs ?? []
+      const now = currentTab(step.topic, ctx)
       return {
         text: `**${sp?.name ?? "This space"}**: tabs`,
-        actions: [button(wizard, "tnew", "➕ New tab"), button(wizard, "tclose", "✖️ Close a tab"), button(wizard, "tlist", "📋 Tabs"), cancel]
+        actions: [
+          button(wizard, "tnew", "➕ New tab"),
+          // The tab the owner talks to is the likely one to close; the others are a tap further.
+          ...(now === undefined
+            ? tabs.length === 0 ? [] : [button(wizard, "tclose", "✖️ Close a tab")]
+            : [button(wizard, "tcur", `✖️ Close tab ${short(now.label, 14)}`, "danger"), ...(tabs.length > 1 ? [button(wizard, "tclose", "Other tab…")] : [])]),
+          button(wizard, "tlist", "📋 Tabs"),
+          cancel
+        ]
       }
     }
     case "tabClose":
@@ -246,6 +286,11 @@ export const view = (wizard: Wizard, ctx: Context): { readonly text: string; rea
     case "expired":
       return { text: "⌛ This expired; send /space again.", actions: [] }
   }
+}
+
+const currentTab = (topic: string, ctx: Context) => {
+  const thread = ctx.current?.(topic)
+  return thread === undefined ? undefined : ctx.spaces.find((sp) => sp.topic === topic)?.tabs.find((tab) => tab.thread === thread)
 }
 
 const folderStep = (name: string, dir: string, page: number, home: string): Step => {
@@ -282,6 +327,13 @@ export const press = (wizard: Wizard, action: string, ctx: Context): Outcome => 
       if (action === "new") return go(wizard, { kind: "name" }, { kind: "ask", prompt: "Name of the new space?" })
       if (action === "close") return go(wizard, closeStep(0, ctx))
       if (action === "list") return go(wizard, { kind: "list" })
+      if (action === "closehere" && wizard.here !== undefined) {
+        // As /exit: at once with one tab, else a confirm that lists them.
+        const sp = ctx.spaces.find((s) => s.topic === wizard.here)
+        if (sp === undefined) return go(wizard, { kind: "said", text: "That space is gone already." })
+        if (sp.tabs.length <= 1) return go(wizard, { kind: "closed", name: sp.name }, { kind: "closeSpace", topic: sp.topic })
+        return go(wizard, { kind: "confirm", topic: sp.topic, back: "menu" })
+      }
       break
     case "folder": {
       if (action === "d") {
@@ -320,7 +372,7 @@ export const press = (wizard: Wizard, action: string, ctx: Context): Outcome => 
       if (action === "q-" || action === "q+") return go(wizard, closeStep(Math.max(0, step.page + (action === "q+" ? 1 : -1)), ctx))
       const pick = /^s(\d+)$/.exec(action)
       const topic = pick === null ? undefined : step.topics[Number(pick[1])]
-      if (topic !== undefined) return go(wizard, { kind: "confirm", topic })
+      if (topic !== undefined) return go(wizard, { kind: "confirm", topic, back: "close" })
       break
     }
     case "confirm":
@@ -338,6 +390,11 @@ export const press = (wizard: Wizard, action: string, ctx: Context): Outcome => 
         return go(wizard, { kind: "tabClose", topic: step.topic, threads: tabs.slice(0, 3 * perPage).map((tab) => tab.thread) })
       }
       if (action === "tlist") return go(wizard, { kind: "tabList", topic: step.topic })
+      if (action === "tcur") {
+        const tab = currentTab(step.topic, ctx)
+        if (tab === undefined) return go(wizard, { kind: "said", text: "That tab is gone already." })
+        return go(wizard, { kind: "said", text: `✖️ Closed **${tab.label}**.` }, { kind: "closeTab", thread: tab.thread })
+      }
       break
     case "tabClose": {
       if (action === "tabs") return go(wizard, { kind: "tabs", topic: step.topic })
