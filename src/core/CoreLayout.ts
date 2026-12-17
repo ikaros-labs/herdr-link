@@ -76,7 +76,9 @@ export const trustKeys = (screen: string): ReadonlyArray<string> | undefined => 
   const cursor = screen.split("\n").find((line) => line.trimStart().startsWith("❯"))
   // No cursor yet (the dialog still drawing): press nothing rather than guess; "No, exit" ends the agent.
   if (cursor === undefined) return undefined
-  return /\byes\b/i.test(cursor) ? ["enter"] : ["down", "enter"]
+  // One key a look: down until the cursor is seen on Yes, enter only then (keys sent together
+  // can reach the dialog as one chunk, the enter before the down: "No, exit").
+  return /\byes\b/i.test(cursor) ? ["enter"] : ["down"]
 }
 
 /** Under the home folder, not the home folder itself. */
@@ -167,19 +169,24 @@ export const make = Effect.fnUntraced(function*(
   const settle = (terminal: string, trust: boolean, within: Duration.Input) =>
     Effect.gen(function*() {
       const until = Date.now() + Duration.toMillis(Duration.fromInputUnsafe(within))
-      // Answered once at most: the dialog stays on screen a moment after the keys, and a
-      // second answer lands on what comes next (or, cursor moved, on "No, exit").
+      // Enter once at most, and only on a screen showing the cursor on Yes: the dialog stays
+      // on screen a moment after a key, and a second answer lands on what comes next.
       let answered = false
+      let pressed: { readonly screen: string; readonly at: number } | undefined
       while (Date.now() < until) {
         const state = yield* status(terminal)
         if (state !== undefined && state !== "blocked") return state
         if (trust && !answered) {
           const screen = yield* core.call("terminal.read", { terminal }).pipe(Effect.option)
-          const keys = screen._tag === "Some" ? trustKeys(screen.value.text) : undefined
-          if (keys !== undefined) {
-            answered = true
+          const text = screen._tag === "Some" ? screen.value.text : ""
+          const keys = trustKeys(text)
+          // After a down, wait for the screen to show it (or 2 s, if the key was lost).
+          const waiting = pressed !== undefined && pressed.screen === text && Date.now() - pressed.at < 2000
+          if (keys !== undefined && !waiting) {
+            if (keys[0] === "enter") answered = true
+            else pressed = { screen: text, at: Date.now() }
             yield* core.call("terminal.keys", { terminal, keys: [...keys] }).pipe(Effect.ignore)
-            yield* Effect.logInfo(`${terminal}: answered "trust this folder?" with yes`)
+            if (answered) yield* Effect.logInfo(`${terminal}: answered "trust this folder?" with yes`)
           }
         }
         yield* Effect.sleep(poll)

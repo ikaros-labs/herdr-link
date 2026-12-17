@@ -6,7 +6,12 @@ import * as Spaces from "../src/core/Spaces.ts"
 
 /** A fake core: one document, terminals that are idle at once; the first `conflicts` writes fail. */
 const fakeCore = (options: { conflicts?: number; screen?: string; slowRedraw?: number } = {}) => {
-  let redraw = options.slowRedraw ?? 0
+  // A trust dialog (Claude's, cursor first on "No, exit"): down moves the cursor, enter answers
+  // what it is on; the screen shows a key only `slowRedraw` reads later.
+  const dialog = (yes: boolean) => (options.screen ?? "").replace(/❯ No, exit\n   Yes,/, yes ? "  No, exit\n ❯ Yes," : "❯ No, exit\n   Yes,")
+  let onYes = false
+  let shown = false
+  let lag = 0
   let value: unknown = { spaces: [{ id: "sp-keep", name: "keep", folder: "/k", tabs: [] }] }
   let version = 1
   let conflicts = options.conflicts ?? 0
@@ -39,14 +44,18 @@ const fakeCore = (options: { conflicts?: number; screen?: string; slowRedraw?: n
             : Effect.succeed({ address: params.terminal, labels: {}, argv: [], cwd: "/", state: "live", created_ms: 0, status: { state: t.status } })
         }
         case "terminal.read":
-          // slowRedraw: the dialog stays on screen for that many reads after the keys.
-          if (options.slowRedraw !== undefined && calls.some((c) => c.method === "terminal.keys") && --redraw < 0) {
-            live.get(params.terminal)!.status = "idle"
+          if (lag > 0) lag--
+          else shown = onYes
+          return Effect.succeed({ text: options.screen?.includes("❯ No, exit") ? dialog(shown) : (options.screen ?? ""), complete: true, how: "exact" })
+        case "terminal.keys": {
+          const t = live.get(params.terminal)!
+          for (const key of params.keys) {
+            if (key === "down") onYes = !onYes
+            if (key === "enter") t.status = onYes || !options.screen?.includes("❯ No, exit") ? "idle" : "finished"
           }
-          return Effect.succeed({ text: options.screen ?? "", complete: true, how: "exact" })
-        case "terminal.keys":
-          if (options.slowRedraw === undefined) live.get(params.terminal)!.status = "idle"
+          lag = options.slowRedraw ?? 0
           return Effect.succeed({ turn: 0, status: "idle" })
+        }
         case "terminal.label":
           return Effect.succeed({})
         case "terminal.kill":
@@ -121,13 +130,17 @@ describe("CoreLayout", () => {
       const fake = fakeCore({ screen: screen.replace("Yes, I trust this folder?\n", "") })
       const app = yield* CoreLayout.make(fake.core, options)
       yield* app.newSpace({ name: "zz", folder: "/home/me/zz", argv: ["claude"] })
-      assert.deepStrictEqual(fake.calls.find((c) => c.method === "terminal.keys")?.params.keys, ["down", "enter"])
+      // One key a look: down, then enter once the cursor is seen on Yes.
+      assert.deepStrictEqual(fake.calls.filter((c) => c.method === "terminal.keys").map((c) => c.params.keys), [["down"], ["enter"]])
 
-      // The dialog lingers after the answer: never answered twice (a second "down enter" is "No, exit").
+      // The screen lags behind the keys: still one down and one enter, never a second down
+      // (back on "No, exit") nor an enter before Yes is seen.
       const slow = fakeCore({ screen: screen.replace("Yes, I trust this folder?\n", ""), slowRedraw: 3 })
       const app3 = yield* CoreLayout.make(slow.core, options)
-      yield* app3.newSpace({ name: "zz", folder: "/home/me/zz", argv: ["claude"] })
-      assert.strictEqual(slow.calls.filter((c) => c.method === "terminal.keys").length, 1)
+      const made = yield* app3.newSpace({ name: "zz", folder: "/home/me/zz", argv: ["claude"] })
+      assert.deepStrictEqual(slow.calls.filter((c) => c.method === "terminal.keys").map((c) => c.params.keys), [["down"], ["enter"]])
+      const after = yield* slow.core.call("terminal.get", { terminal: made.terminal! })
+      assert.strictEqual(after.status?.state, "idle")
 
       const outside = fakeCore({ screen })
       const app2 = yield* CoreLayout.make(outside.core, options)
@@ -138,6 +151,7 @@ describe("CoreLayout", () => {
   it("knows a trust screen and where trust is given", () => {
     assert.deepStrictEqual(CoreLayout.trustKeys("Do you trust the files in this folder?\n❯ 1. Yes, proceed\n  2. No"), ["enter"])
     assert.isUndefined(CoreLayout.trustKeys("❯ Try something"))
+    assert.deepStrictEqual(CoreLayout.trustKeys("Do you trust this folder?\n ❯ No, exit\n   Yes, I trust this folder"), ["down"])
     // Still drawing (no cursor): nothing pressed rather than a guess.
     assert.isUndefined(CoreLayout.trustKeys("Do you trust the files in this folder?\n  1. Yes, proceed\n  2. No"))
     assert.isTrue(CoreLayout.trustable("/home/me/x", "/home/me"))

@@ -59,9 +59,11 @@ change the config or the chat protocol). Where it's heading:
   a group) act exactly as without it. A command for another bot is ignored,
   never forwarded to an agent, and commands now work in a space whose topic
   has no tab yet.
-- `layout = core`: Claude's "trust this folder?" is answered once at most, and
-  only once its cursor is drawn. A second answer (the dialog lingering a
-  moment) could pick "No, exit", ending the agent and its new space at once.
+- `layout = core`: Claude's "trust this folder?" is answered one key at a
+  time, each after looking at the screen: `down` while the cursor is on "No,
+  exit", `enter` only once it shows on "Yes", and once. Sending both keys
+  together (or answering twice while the dialog lingered) could pick "No,
+  exit", ending the agent and its new space at once.
 - Telegram commands work in the group's General topic too (`/space new`,
   `/status`, `/space@bot …`), answered there.
 
