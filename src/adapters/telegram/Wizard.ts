@@ -11,7 +11,7 @@
  * resolved), no hidden ones.
  */
 import { readdirSync, realpathSync, statSync } from "node:fs"
-import { join, relative, sep } from "node:path"
+import { basename, join, relative, sep } from "node:path"
 import type { Action } from "../../protocol/Chat.ts"
 import { ActionId } from "../../protocol/Chat.ts"
 import { folderName } from "../../protocol/Names.ts"
@@ -88,9 +88,10 @@ export interface Context {
 
 export type Step =
   | { readonly kind: "menu" }
-  | { readonly kind: "name" }
-  | { readonly kind: "folder"; readonly name: string; readonly dir: string; readonly page: number; readonly entries: ReadonlyArray<string> }
-  | { readonly kind: "task"; readonly name: string; readonly folder?: string }
+  | { readonly kind: "folder"; readonly dir: string; readonly page: number; readonly entries: ReadonlyArray<string> }
+  | { readonly kind: "newFolder" }
+  | { readonly kind: "name"; readonly folder: string; readonly make: boolean; readonly suggested: string }
+  | { readonly kind: "task"; readonly name: string; readonly folder: string; readonly make: boolean }
   | { readonly kind: "creating"; readonly name: string }
   | { readonly kind: "created"; readonly name: string; readonly folder: string; readonly topic?: string }
   | { readonly kind: "close"; readonly page: number; readonly topics: ReadonlyArray<string> }
@@ -114,7 +115,8 @@ export interface Wizard {
 
 export type Effect =
   | { readonly kind: "ask"; readonly prompt: string }
-  | { readonly kind: "create"; readonly name: string; readonly folder?: string; readonly task?: string }
+  /** `make`: the folder is new (`~/spaces/<typed>`); the adapter makes it first. */
+  | { readonly kind: "create"; readonly name: string; readonly folder: string; readonly make: boolean; readonly task?: string }
   | { readonly kind: "closeSpace"; readonly topic: string }
   | { readonly kind: "newTab"; readonly topic: string }
   | { readonly kind: "closeTab"; readonly thread: string }
@@ -147,10 +149,31 @@ const button = (wizard: Wizard, action: string, label: string, style?: Action["s
   ...(style === undefined ? {} : { style })
 })
 
-/** The default folder for a name, as the bridge picks it: `~/<name>` if it exists, else `~/spaces/<name>` (made). */
-export const defaultFolder = (name: string, home: string) => {
-  const own = insideHome(join(home, folderName(name)), home)
-  return own === undefined ? { label: `🆕 New folder ~/spaces/${folderName(name)}`, path: undefined } : { label: `📁 ~/${folderName(name)}`, path: own }
+/** Where "🆕 New folder…" puts a typed folder name. */
+export const newFolderIn = (home: string) => join(realpathSync(home), "spaces")
+
+/**
+ * A space's name for a folder: its own (sanitized), or with `-2`, `-3`… when a
+ * space already has it.
+ */
+export const freeName = (wanted: string, spaces: ReadonlyArray<Space>) => {
+  const base = folderName(wanted) || "space"
+  const taken = new Set(spaces.map((sp) => sp.name.toLowerCase()))
+  if (!taken.has(base.toLowerCase())) return base
+  for (let n = 2; ; n++) if (!taken.has(`${base}-${n}`.toLowerCase())) return `${base}-${n}`
+}
+
+const nameStep = (folder: string, make: boolean, ctx: Context): Step => ({
+  kind: "name",
+  folder,
+  make,
+  suggested: freeName(basename(folder), ctx.spaces)
+})
+
+/** A folder shown as `~/…`, also one not made yet. */
+const where = (folder: string, home: string) => {
+  const rel = relative(realpathSync(home), folder)
+  return rel === "" ? "~" : `~/${rel}`
 }
 
 const stateIcon: Record<string, string> = { working: "⏳", done: "✅", blocked: "⚠️", idle: "💤", error: "❌", gone: "⏹" }
@@ -185,16 +208,20 @@ export const view = (wizard: Wizard, ctx: Context): { readonly text: string; rea
         actions: [button(wizard, "new", "➕ New space"), button(wizard, "close", "✖️ Close a space"), button(wizard, "list", "📋 List"), cancel]
       }
     }
+    case "newFolder":
+      return { text: `➕ **New space** · new folder in \`${where(newFolderIn(ctx.home), ctx.home)}\``, actions: [button(wizard, "new", "⬅ Back"), cancel] }
     case "name":
-      return { text: "➕ **New space**\nSend its name as your next message.", actions: [cancel] }
+      return {
+        text: `➕ **New space** · \`${where(step.folder, ctx.home)}\``,
+        actions: [button(wizard, "un", `✅ Use "${short(step.suggested, 18)}"`, "success"), button(wizard, "new", "⬅ Back"), cancel]
+      }
     case "folder": {
-      const fallback = defaultFolder(step.name, ctx.home)
       const atHome = insideHome(step.dir, ctx.home) === undefined
       const pages = Math.max(1, Math.ceil(listFolders(step.dir, ctx.home).length / perPage))
       return {
-        text: `➕ **${step.name}**: which folder?\n📂 \`${shown(step.dir, ctx.home)}\`${step.entries.length === 0 ? " (no folders inside)" : ""}`,
+        text: `➕ **New space**: which folder?\n📂 \`${shown(step.dir, ctx.home)}\`${step.entries.length === 0 ? " (no folders inside)" : ""}`,
         actions: [
-          button(wizard, "d", fallback.label),
+          button(wizard, "nf", "🆕 New folder…"),
           ...step.entries.map((path, index) => button(wizard, `o${index}`, `📁 ${path.split(sep).at(-1)!}`)),
           ...(step.page > 0 ? [button(wizard, "p-", "◀")] : []),
           ...(step.page < pages - 1 ? [button(wizard, "p+", "▶")] : []),
@@ -205,7 +232,7 @@ export const view = (wizard: Wizard, ctx: Context): { readonly text: string; rea
     }
     case "task":
       return {
-        text: `➕ **${step.name}** in \`${step.folder === undefined ? `~/spaces/${folderName(step.name)}` : shown(step.folder, ctx.home)}\`\nA first task for Claude? Send it as your next message, or skip.`,
+        text: `➕ **${step.name}** · \`${where(step.folder, ctx.home)}\``,
         actions: [button(wizard, "skip", "Skip"), cancel]
       }
     case "creating":
@@ -293,11 +320,11 @@ const currentTab = (topic: string, ctx: Context) => {
   return thread === undefined ? undefined : ctx.spaces.find((sp) => sp.topic === topic)?.tabs.find((tab) => tab.thread === thread)
 }
 
-const folderStep = (name: string, dir: string, page: number, home: string): Step => {
+const folderStep = (dir: string, page: number, home: string): Step => {
   const all = listFolders(dir, home)
   const last = Math.max(0, Math.ceil(all.length / perPage) - 1)
   const at = Math.min(Math.max(0, page), last)
-  return { kind: "folder", name, dir, page: at, entries: all.slice(at * perPage, (at + 1) * perPage) }
+  return { kind: "folder", dir, page: at, entries: all.slice(at * perPage, (at + 1) * perPage) }
 }
 
 const closeStep = (page: number, ctx: Context): Step => ({
@@ -316,6 +343,9 @@ const go = (wizard: Wizard, step: Step, effect?: Effect): Outcome => ({
   ...(effect === undefined ? {} : { effect })
 })
 
+const askName: Effect = { kind: "ask", prompt: "Or reply with another name" }
+const askTask: Effect = { kind: "ask", prompt: "First task for Claude? (optional)" }
+
 /** A button press. An action that does not fit the step changes nothing. */
 export const press = (wizard: Wizard, action: string, ctx: Context): Outcome => {
   if (ctx.now > wizard.expires) return go(wizard, { kind: "expired" })
@@ -324,7 +354,7 @@ export const press = (wizard: Wizard, action: string, ctx: Context): Outcome => 
   if (action === "menu") return go(wizard, { kind: "menu" })
   switch (step.kind) {
     case "menu":
-      if (action === "new") return go(wizard, { kind: "name" }, { kind: "ask", prompt: "Name of the new space?" })
+      if (action === "new") return go(wizard, folderStep(ctx.home, 0, ctx.home))
       if (action === "close") return go(wizard, closeStep(0, ctx))
       if (action === "list") return go(wizard, { kind: "list" })
       if (action === "closehere" && wizard.here !== undefined) {
@@ -336,36 +366,33 @@ export const press = (wizard: Wizard, action: string, ctx: Context): Outcome => 
       }
       break
     case "folder": {
-      if (action === "d") {
-        const fallback = defaultFolder(step.name, ctx.home)
-        return go(wizard, { kind: "task", name: step.name, ...(fallback.path === undefined ? {} : { folder: fallback.path }) }, {
-          kind: "ask",
-          prompt: `First task for Claude in ${step.name}? (or tap Skip)`
-        })
-      }
-      if (action === "p-" || action === "p+") return go(wizard, folderStep(step.name, step.dir, step.page + (action === "p+" ? 1 : -1), ctx.home))
+      if (action === "nf") return go(wizard, { kind: "newFolder" }, { kind: "ask", prompt: "Name of the new folder?" })
+      if (action === "p-" || action === "p+") return go(wizard, folderStep(step.dir, step.page + (action === "p+" ? 1 : -1), ctx.home))
       if (action === "up") {
         const parent = insideHome(join(step.dir, ".."), ctx.home, true)
-        return parent === undefined ? { wizard } : go(wizard, folderStep(step.name, parent, 0, ctx.home))
+        return parent === undefined ? { wizard } : go(wizard, folderStep(parent, 0, ctx.home))
       }
       if (action === "use") {
         const folder = insideHome(step.dir, ctx.home)
         if (folder === undefined) return { wizard }
-        return go(wizard, { kind: "task", name: step.name, folder }, { kind: "ask", prompt: `First task for Claude in ${step.name}? (or tap Skip)` })
+        return go(wizard, nameStep(folder, false, ctx), askName)
       }
       const open = /^o(\d+)$/.exec(action)
       const target = open === null ? undefined : step.entries[Number(open[1])]
       const folder = target === undefined ? undefined : insideHome(target, ctx.home)
-      if (folder !== undefined) return go(wizard, folderStep(step.name, folder, 0, ctx.home))
+      if (folder !== undefined) return go(wizard, folderStep(folder, 0, ctx.home))
       break
     }
+    case "newFolder":
+      if (action === "new") return go(wizard, folderStep(ctx.home, 0, ctx.home))
+      break
+    case "name":
+      if (action === "new") return go(wizard, folderStep(ctx.home, 0, ctx.home))
+      if (action === "un") return go(wizard, { kind: "task", name: step.suggested, folder: step.folder, make: step.make }, askTask)
+      break
     case "task":
       if (action === "skip") {
-        return go(wizard, { kind: "creating", name: step.name }, {
-          kind: "create",
-          name: step.name,
-          ...(step.folder === undefined ? {} : { folder: step.folder })
-        })
+        return go(wizard, { kind: "creating", name: step.name }, { kind: "create", name: step.name, folder: step.folder, make: step.make })
       }
       break
     case "close": {
@@ -414,23 +441,29 @@ export const press = (wizard: Wizard, action: string, ctx: Context): Outcome => 
 }
 
 /** Whether the wizard waits for a typed answer (the owner's next message in its chat). */
-export const waitsForText = (wizard: Wizard) => wizard.step.kind === "name" || wizard.step.kind === "task"
+export const waitsForText = (wizard: Wizard) => ["newFolder", "name", "task"].includes(wizard.step.kind)
 
-/** The owner's typed answer: a space's name, or its first task. */
+/** The owner's typed answer: a new folder's name, the space's name, or its first task. */
 export const typed = (wizard: Wizard, text: string, ctx: Context): Outcome => {
   if (ctx.now > wizard.expires) return go(wizard, { kind: "expired" })
   const step = wizard.step
-  if (step.kind === "name") {
+  if (step.kind === "newFolder" || step.kind === "name") {
     const name = folderName(text)
-    if (name === "") return go(wizard, step, { kind: "ask", prompt: "That name has no letters or digits; another one?" })
-    return go(wizard, folderStep(name, ctx.home, 0, ctx.home))
+    if (name === "") return go(wizard, step, { kind: "ask", prompt: "That has no letters or digits; another?" })
+    if (step.kind === "newFolder") {
+      // An existing ~/spaces/<name> is used as it is.
+      const folder = join(newFolderIn(ctx.home), name)
+      return go(wizard, nameStep(folder, insideHome(folder, ctx.home) === undefined, ctx), askName)
+    }
+    return go(wizard, { kind: "task", name: freeName(name, ctx.spaces), folder: step.folder, make: step.make }, askTask)
   }
   if (step.kind === "task") {
     const task = text.trim()
     return go(wizard, { kind: "creating", name: step.name }, {
       kind: "create",
       name: step.name,
-      ...(step.folder === undefined ? {} : { folder: step.folder }),
+      folder: step.folder,
+      make: step.make,
       ...(task === "" ? {} : { task })
     })
   }

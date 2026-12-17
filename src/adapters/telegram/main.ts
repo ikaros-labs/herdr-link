@@ -23,6 +23,7 @@
  */
 import { NodeRuntime } from "@effect/platform-node"
 import { Effect, Logger, Schedule, Schema } from "effect"
+import { mkdirSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename } from "node:path"
@@ -648,16 +649,20 @@ const run = Effect.gen(function*() {
         open.prompt = prompt.message_id
       } else if (effect?.kind === "create") {
         const agent = s.agents[0]
+        if (effect.make) {
+          // "🆕 New folder…": ~/spaces/<typed>, checked to stay inside home by the wizard.
+          yield* Effect.try({ try: () => mkdirSync(effect.folder, { recursive: true }), catch: (error) => rpcError(ErrorCode.InternalError, String(error)) })
+        }
         const made = yield* peer.request("space.create", {
           name: effect.name,
-          ...(effect.folder === undefined ? {} : { folder: effect.folder }),
+          folder: effect.folder,
           ...(agent === undefined ? {} : { agent: agent.name }),
           ...(agent === undefined || effect.task === undefined ? {} : { task: effect.task })
         }).pipe(Effect.result)
         if (made._tag === "Failure") {
           open.wizard = { ...open.wizard, step: { kind: "said", text: `⚠️ Cannot make **${effect.name}**: ${made.failure.message}` } }
         } else {
-          const folder = effect.folder === undefined ? `~/spaces/${effect.name}` : Wizard.shown(effect.folder, homedir())
+          const folder = Wizard.shown(effect.folder, homedir())
           open.wizard = {
             ...open.wizard,
             step: { kind: "created", name: effect.name, folder, ...(made.success.room === undefined ? {} : { topic: made.success.room }) }

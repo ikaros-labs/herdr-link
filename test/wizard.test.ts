@@ -51,53 +51,66 @@ describe("wizard folders", () => {
 })
 
 describe("wizard steps", () => {
-  it("new space: name (sanitized), folder picker, task, create", () => {
+  it("new space: folder first, then its name (default: the folder's), then the task", () => {
     let w = Wizard.start("a", 0)
     assert.deepStrictEqual(ids(w), ["new", "close", "list", "x"])
-    let out = Wizard.press(w, "new", ctx())
-    assert.strictEqual(out.wizard.step.kind, "name")
-    assert.strictEqual(out.effect?.kind, "ask")
-    out = Wizard.typed(out.wizard, "  my app!  ", ctx())
-    w = out.wizard
+    w = Wizard.press(w, "new", ctx()).wizard
     assert.strictEqual(w.step.kind, "folder")
-    assert.include(Wizard.view(w, ctx()).text, "**my-app**")
-    // At home: the default first, the folders, no "use this folder" (never home itself), no Up.
-    assert.deepStrictEqual(labels(w), ["🆕 New folder ~/spaces/my-app", "📁 new", "📁 mid", "📁 old", "📁 api", "Cancel"])
+    // At home: New folder… first, the folders, no "use this folder" (never home itself), no Up.
+    assert.deepStrictEqual(labels(w), ["🆕 New folder…", "📁 new", "📁 mid", "📁 old", "📁 api", "Cancel"])
     w = Wizard.press(w, "o3", ctx()).wizard // api
     assert.include(Wizard.view(w, ctx()).text, "`~/api`")
-    assert.deepStrictEqual(ids(w), ["d", "o0", "use", "up", "x"])
+    assert.deepStrictEqual(ids(w), ["nf", "o0", "use", "up", "x"])
     w = Wizard.press(w, "up", ctx()).wizard
     assert.include(Wizard.view(w, ctx()).text, "📂 `~`")
     assert.strictEqual(Wizard.press(w, "up", ctx()).wizard, w) // not above home
     assert.strictEqual(Wizard.press(w, "use", ctx()).wizard, w) // never home itself
-    w = Wizard.press(Wizard.press(w, "o3", ctx()).wizard, "use", ctx()).wizard
-    assert.deepStrictEqual(w.step, { kind: "task", name: "my-app", folder: join(home, "api") })
-    out = Wizard.typed(w, "fix the login", ctx())
-    assert.deepStrictEqual(out.effect, { kind: "create", name: "my-app", folder: join(home, "api"), task: "fix the login" })
+    let out = Wizard.press(Wizard.press(w, "o3", ctx()).wizard, "use", ctx())
+    assert.deepStrictEqual(out.wizard.step, { kind: "name", folder: join(home, "api"), make: false, suggested: "api" })
+    assert.deepStrictEqual(out.effect, { kind: "ask", prompt: "Or reply with another name" })
+    assert.deepStrictEqual(labels(out.wizard), ['✅ Use "api"', "⬅ Back", "Cancel"])
+    assert.strictEqual(Wizard.view(out.wizard, ctx()).text, "➕ **New space** · `~/api`") // the question is the prompt's, not repeated
+    out = Wizard.press(out.wizard, "un", ctx())
+    assert.deepStrictEqual(out.wizard.step, { kind: "task", name: "api", folder: join(home, "api"), make: false })
+    assert.deepStrictEqual(out.effect, { kind: "ask", prompt: "First task for Claude? (optional)" })
+    assert.deepStrictEqual(labels(out.wizard), ["Skip", "Cancel"])
+    out = Wizard.typed(out.wizard, "fix the login", ctx())
+    assert.deepStrictEqual(out.effect, { kind: "create", name: "api", folder: join(home, "api"), make: false, task: "fix the login" })
     assert.strictEqual(out.wizard.step.kind, "creating")
   })
 
-  it("the default folder: ~/<name> when it exists, else ~/spaces/<name>; Skip creates without a task", () => {
-    let w = Wizard.typed(Wizard.press(Wizard.start("b", 0), "new", ctx()).wizard, "mid", ctx()).wizard
-    assert.strictEqual(labels(w)[0], "📁 ~/mid")
-    w = Wizard.press(w, "d", ctx()).wizard
-    assert.deepStrictEqual(Wizard.press(w, "skip", ctx()).effect, { kind: "create", name: "mid", folder: join(home, "mid") })
-    w = Wizard.typed(Wizard.press(Wizard.start("c", 0), "new", ctx()).wizard, "fresh", ctx()).wizard
-    w = Wizard.press(w, "d", ctx()).wizard
-    assert.deepStrictEqual(Wizard.press(w, "skip", ctx()).effect, { kind: "create", name: "fresh" })
+  it("the name: typed instead (sanitized), and -2, -3… when a space has it", () => {
+    const taken = { ...ctx(), spaces: [...spaces, { topic: "21", name: "mid", tabs: [] }, { topic: "22", name: "mid-2", tabs: [] }] }
+    const w = Wizard.press(Wizard.press(Wizard.press(Wizard.start("b", 0), "new", taken).wizard, "o1", taken).wizard, "use", taken).wizard
+    assert.deepStrictEqual(labels(w).slice(0, 1), ['✅ Use "mid-3"'])
+    assert.deepStrictEqual(Wizard.typed(w, "  my app!  ", taken).wizard.step, { kind: "task", name: "my-app", folder: join(home, "mid"), make: false })
+    assert.strictEqual((Wizard.typed(w, "Mid", taken).wizard.step as { name: string }).name, "Mid-3")
+    const again = Wizard.typed(w, "!!! ", taken)
+    assert.strictEqual(again.wizard.step.kind, "name")
+    assert.strictEqual(again.effect?.kind, "ask")
+    assert.strictEqual(Wizard.press(w, "new", taken).wizard.step.kind, "folder") // Back: the picker again
+    assert.strictEqual(Wizard.freeName("coordinator", spaces), "coordinator-2")
   })
 
-  it("a name without letters or digits asks again", () => {
-    const w = Wizard.press(Wizard.start("d", 0), "new", ctx()).wizard
-    const out = Wizard.typed(w, "!!! ", ctx())
-    assert.strictEqual(out.wizard.step.kind, "name")
-    assert.strictEqual(out.effect?.kind, "ask")
+  it("🆕 New folder…: a typed name under ~/spaces, made at create; the space's name defaults to it", () => {
+    let out = Wizard.press(Wizard.press(Wizard.start("c", 0), "new", ctx()).wizard, "nf", ctx())
+    assert.strictEqual(out.wizard.step.kind, "newFolder")
+    assert.deepStrictEqual(out.effect, { kind: "ask", prompt: "Name of the new folder?" })
+    assert.deepStrictEqual(labels(out.wizard), ["⬅ Back", "Cancel"])
+    out = Wizard.typed(out.wizard, "Skill Tree", ctx())
+    assert.deepStrictEqual(out.wizard.step, { kind: "name", folder: join(home, "spaces", "Skill-Tree"), make: true, suggested: "Skill-Tree" })
+    assert.include(Wizard.view(out.wizard, ctx()).text, "`~/spaces/Skill-Tree`")
+    out = Wizard.press(Wizard.press(out.wizard, "un", ctx()).wizard, "skip", ctx())
+    assert.deepStrictEqual(out.effect, { kind: "create", name: "Skill-Tree", folder: join(home, "spaces", "Skill-Tree"), make: true })
+    // A folder name cannot climb out of ~/spaces.
+    const up = Wizard.typed(Wizard.press(Wizard.press(Wizard.start("c2", 0), "new", ctx()).wizard, "nf", ctx()).wizard, "../../etc", ctx())
+    assert.strictEqual((up.wizard.step as { folder: string }).folder, join(home, "spaces", "etc"))
   })
 
   it("pages folders by 8 with ◀ ▶", () => {
     const many = join(home, "many")
     for (let i = 0; i < 11; i++) mkdirSync(join(many, `d${i}`), { recursive: true })
-    let w = Wizard.typed(Wizard.press(Wizard.start("e", 0), "new", ctx()).wizard, "x", ctx()).wizard
+    let w = Wizard.press(Wizard.start("e", 0), "new", ctx()).wizard
     w = Wizard.press(w, `o${Wizard.listFolders(home, home).indexOf(many)}`, ctx()).wizard
     assert.strictEqual(ids(w).filter((id) => id!.startsWith("o")).length, 8)
     assert.include(ids(w), "p+")
@@ -187,7 +200,11 @@ describe("wizard steps", () => {
   })
 
   it("keeps every button's data within Telegram's 64 bytes", () => {
-    const w = Wizard.typed(Wizard.press(Wizard.start("zzzzzz", 0), "new", ctx()).wizard, "x".repeat(200), ctx()).wizard
-    for (const action of Wizard.view(w, ctx()).actions) assert.isAtMost(Buffer.byteLength(action.id), 64)
+    const nf = Wizard.press(Wizard.press(Wizard.start("zzzzzz", 0), "new", ctx()).wizard, "nf", ctx()).wizard
+    const w = Wizard.typed(nf, "x".repeat(200), ctx()).wizard
+    for (const action of Wizard.view(w, ctx()).actions) {
+      assert.isAtMost(Buffer.byteLength(action.id), 64)
+      assert.isAtMost([...action.label].length, Wizard.maxLabel)
+    }
   })
 })

@@ -49,6 +49,12 @@ change the config or the chat protocol). Where it's heading:
   as the typed shortcut. Inside a space's topic, `/tab` alone gives New tab /
   Close a tab / Tabs. Only the owner's taps count; a wizard expires after 10
   minutes, one per chat.
+- Telegram `/space` → New space asks the folder first, then the name: the
+  folder's own name is offered as a button (`-2`, `-3`… when a space has it)
+  and another can be typed; then the optional task. "🆕 New folder…" asks a
+  folder name and makes `~/spaces/<it>`. The ForceReply prompt is deleted as
+  soon as it is answered, skipped or cancelled, and the wizard's own text no
+  longer repeats its question.
 - Telegram wizards know where they are. `/space` in a space's topic offers
   "Close this space" first (as `/exit`: at once with one tab, else a confirm
   listing them), with no picker of the other spaces. `/tab` offers "Close tab

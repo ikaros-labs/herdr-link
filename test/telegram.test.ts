@@ -155,7 +155,7 @@ describe("/help and the / menu", () => {
     const elsewhere = helpText(bridge, "elsewhere").split("\n")
     assert.strictEqual(topic[0], "**This topic is a space**: /tab alone gives buttons")
     assert.strictEqual(topic[1], "`/tab new [name] [task]` — open another Claude tab in this space, e.g. `/tab new review check the README`")
-    assert.strictEqual(elsewhere[0], "**Spaces**: just send /space (buttons: new space with a folder picker, close one, list)")
+    assert.strictEqual(elsewhere[0], "**Spaces**: just send /space for buttons: make one (folder, then name), close one, list them")
     assert.include(elsewhere[1]!, "new topic in the group = a new space")
     assert.include(elsewhere[1]!, "`~/spaces/<name>`")
     for (const lines of [topic, elsewhere]) {
