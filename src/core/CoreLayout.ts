@@ -74,7 +74,9 @@ export const tabWith = (name: string, terminal: string): TabDoc => {
 export const trustKeys = (screen: string): ReadonlyArray<string> | undefined => {
   if (!/trust (this|the files in this) folder/i.test(screen)) return undefined
   const cursor = screen.split("\n").find((line) => line.trimStart().startsWith("❯"))
-  return cursor !== undefined && /\byes\b/i.test(cursor) ? ["enter"] : ["down", "enter"]
+  // No cursor yet (the dialog still drawing): press nothing rather than guess; "No, exit" ends the agent.
+  if (cursor === undefined) return undefined
+  return /\byes\b/i.test(cursor) ? ["enter"] : ["down", "enter"]
 }
 
 /** Under the home folder, not the home folder itself. */
@@ -165,13 +167,17 @@ export const make = Effect.fnUntraced(function*(
   const settle = (terminal: string, trust: boolean, within: Duration.Input) =>
     Effect.gen(function*() {
       const until = Date.now() + Duration.toMillis(Duration.fromInputUnsafe(within))
+      // Answered once at most: the dialog stays on screen a moment after the keys, and a
+      // second answer lands on what comes next (or, cursor moved, on "No, exit").
+      let answered = false
       while (Date.now() < until) {
         const state = yield* status(terminal)
         if (state !== undefined && state !== "blocked") return state
-        if (trust) {
+        if (trust && !answered) {
           const screen = yield* core.call("terminal.read", { terminal }).pipe(Effect.option)
           const keys = screen._tag === "Some" ? trustKeys(screen.value.text) : undefined
           if (keys !== undefined) {
+            answered = true
             yield* core.call("terminal.keys", { terminal, keys: [...keys] }).pipe(Effect.ignore)
             yield* Effect.logInfo(`${terminal}: answered "trust this folder?" with yes`)
           }

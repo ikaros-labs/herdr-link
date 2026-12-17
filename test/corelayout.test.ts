@@ -5,7 +5,8 @@ import { CoreError, type HerdrCore } from "../src/core/HerdrCore.ts"
 import * as Spaces from "../src/core/Spaces.ts"
 
 /** A fake core: one document, terminals that are idle at once; the first `conflicts` writes fail. */
-const fakeCore = (options: { conflicts?: number; screen?: string } = {}) => {
+const fakeCore = (options: { conflicts?: number; screen?: string; slowRedraw?: number } = {}) => {
+  let redraw = options.slowRedraw ?? 0
   let value: unknown = { spaces: [{ id: "sp-keep", name: "keep", folder: "/k", tabs: [] }] }
   let version = 1
   let conflicts = options.conflicts ?? 0
@@ -38,9 +39,13 @@ const fakeCore = (options: { conflicts?: number; screen?: string } = {}) => {
             : Effect.succeed({ address: params.terminal, labels: {}, argv: [], cwd: "/", state: "live", created_ms: 0, status: { state: t.status } })
         }
         case "terminal.read":
+          // slowRedraw: the dialog stays on screen for that many reads after the keys.
+          if (options.slowRedraw !== undefined && calls.some((c) => c.method === "terminal.keys") && --redraw < 0) {
+            live.get(params.terminal)!.status = "idle"
+          }
           return Effect.succeed({ text: options.screen ?? "", complete: true, how: "exact" })
         case "terminal.keys":
-          live.get(params.terminal)!.status = "idle"
+          if (options.slowRedraw === undefined) live.get(params.terminal)!.status = "idle"
           return Effect.succeed({ turn: 0, status: "idle" })
         case "terminal.label":
           return Effect.succeed({})
@@ -118,6 +123,12 @@ describe("CoreLayout", () => {
       yield* app.newSpace({ name: "zz", folder: "/home/me/zz", argv: ["claude"] })
       assert.deepStrictEqual(fake.calls.find((c) => c.method === "terminal.keys")?.params.keys, ["down", "enter"])
 
+      // The dialog lingers after the answer: never answered twice (a second "down enter" is "No, exit").
+      const slow = fakeCore({ screen: screen.replace("Yes, I trust this folder?\n", ""), slowRedraw: 3 })
+      const app3 = yield* CoreLayout.make(slow.core, options)
+      yield* app3.newSpace({ name: "zz", folder: "/home/me/zz", argv: ["claude"] })
+      assert.strictEqual(slow.calls.filter((c) => c.method === "terminal.keys").length, 1)
+
       const outside = fakeCore({ screen })
       const app2 = yield* CoreLayout.make(outside.core, options)
       yield* app2.newSpace({ name: "zz", folder: "/home/me", argv: ["claude"] })
@@ -127,6 +138,8 @@ describe("CoreLayout", () => {
   it("knows a trust screen and where trust is given", () => {
     assert.deepStrictEqual(CoreLayout.trustKeys("Do you trust the files in this folder?\n❯ 1. Yes, proceed\n  2. No"), ["enter"])
     assert.isUndefined(CoreLayout.trustKeys("❯ Try something"))
+    // Still drawing (no cursor): nothing pressed rather than a guess.
+    assert.isUndefined(CoreLayout.trustKeys("Do you trust the files in this folder?\n  1. Yes, proceed\n  2. No"))
     assert.isTrue(CoreLayout.trustable("/home/me/x", "/home/me"))
     assert.isFalse(CoreLayout.trustable("/home/me", "/home/me"))
     assert.isFalse(CoreLayout.trustable("/home/meow", "/home/me"))
