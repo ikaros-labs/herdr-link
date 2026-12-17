@@ -1,0 +1,126 @@
+import { assert, describe, it } from "@effect/vitest"
+import { Effect, Stream } from "effect"
+import * as CoreLayout from "../src/core/CoreLayout.ts"
+import { CoreError, type HerdrCore } from "../src/core/HerdrCore.ts"
+import * as Spaces from "../src/core/Spaces.ts"
+
+/** A fake core: one document, terminals that are idle at once; the first `conflicts` writes fail. */
+const fakeCore = (options: { conflicts?: number; screen?: string } = {}) => {
+  let value: unknown = { spaces: [{ id: "sp-keep", name: "keep", folder: "/k", tabs: [] }] }
+  let version = 1
+  let conflicts = options.conflicts ?? 0
+  let next = 1
+  const calls: Array<{ method: string; params: any }> = []
+  const live = new Map<string, { status: string }>()
+  const call = (method: string, params: any): Effect.Effect<any, CoreError> =>
+    Effect.suspend(() => {
+      calls.push({ method, params })
+      switch (method) {
+        case "doc.get":
+          return Effect.succeed({ value: structuredClone(value), version })
+        case "doc.set":
+          if (conflicts > 0 || params.version !== version) {
+            conflicts--
+            version++ // someone else wrote
+            return Effect.fail(new CoreError({ method, kind: "conflict", message: "version moved" }))
+          }
+          value = params.value
+          return Effect.succeed({ version: ++version })
+        case "terminal.run": {
+          const address = `t${next++}`
+          live.set(address, { status: options.screen === undefined ? "idle" : "blocked" })
+          return Effect.succeed({ address, labels: params.labels, argv: params.argv, cwd: params.cwd, state: "live", created_ms: 0 })
+        }
+        case "terminal.get": {
+          const t = live.get(params.terminal)
+          return t === undefined
+            ? Effect.fail(new CoreError({ method, kind: "not_found", message: "gone" }))
+            : Effect.succeed({ address: params.terminal, labels: {}, argv: [], cwd: "/", state: "live", created_ms: 0, status: { state: t.status } })
+        }
+        case "terminal.read":
+          return Effect.succeed({ text: options.screen ?? "", complete: true, how: "exact" })
+        case "terminal.keys":
+          live.get(params.terminal)!.status = "idle"
+          return Effect.succeed({ turn: 0, status: "idle" })
+        case "terminal.kill":
+          return Effect.succeed({})
+        case "terminal.rm":
+          live.delete(params.terminal)
+          return Effect.succeed({})
+        case "terminal.send":
+          return Effect.succeed({ turn: 1, status: "working", started: true })
+        default:
+          return Effect.die(`unexpected ${method}`)
+      }
+    })
+  const core = { call, events: Stream.empty } as unknown as HerdrCore["Service"]
+  return { core, calls, doc: () => value }
+}
+
+const options = { home: "/home/me", resolve: (name: string) => `/bin/${name}`, pollEvery: "1 millis", readyWithin: "200 millis" } as const
+
+describe("CoreLayout", () => {
+  it.effect("makes a space with a labelled agent tab, then closes it, keeping the other spaces", () =>
+    Effect.gen(function*() {
+      const fake = fakeCore()
+      const app = yield* CoreLayout.make(fake.core, options)
+      const created = yield* app.newSpace({ name: "zz", folder: "/home/me/zz", tab: "claude", argv: ["claude", "-x"], task: "hi" })
+      const run = fake.calls.find((c) => c.method === "terminal.run")!.params
+      assert.deepStrictEqual(run.argv, ["/bin/claude", "-x"])
+      assert.deepStrictEqual(run.labels, { "herdr.space": created.space, "herdr.tab": created.tab })
+      assert.isTrue(run.no_parent)
+      const spaces = yield* Spaces.decode(fake.doc())
+      assert.deepStrictEqual(spaces.map((s) => s.name), ["keep", "zz"])
+      assert.deepStrictEqual(spaces[1]!.tabs, [{ id: created.tab!, name: "claude", terminals: [created.terminal!] }])
+
+      const second = yield* app.newTab({ space: created.space, name: "", folder: "/home/me/zz", argv: ["claude"] })
+      assert.deepStrictEqual((yield* Spaces.decode(fake.doc()))[1]!.tabs.map((t) => t.name), ["claude", "2"])
+      yield* app.closeTab(second.tab!)
+      assert.strictEqual((yield* Spaces.decode(fake.doc()))[1]!.tabs.length, 1)
+      assert.isTrue(fake.calls.some((c) => c.method === "terminal.kill" && c.params.terminal === second.terminal))
+
+      yield* app.closeSpace(created.space)
+      assert.deepStrictEqual((yield* Spaces.decode(fake.doc())).map((s) => s.name), ["keep"])
+      const error = yield* app.closeSpace(created.space).pipe(Effect.flip)
+      assert.match(error.message, /no space/)
+    }).pipe(Effect.scoped))
+
+  it.effect("writes again after a version conflict, and gives up after a few", () =>
+    Effect.gen(function*() {
+      const fake = fakeCore({ conflicts: 2 })
+      const app = yield* CoreLayout.make(fake.core, options)
+      yield* app.newSpace({ name: "zz", folder: "/tmp/zz" })
+      assert.strictEqual(fake.calls.filter((c) => c.method === "doc.set").length, 3)
+      assert.strictEqual((yield* Spaces.decode(fake.doc())).length, 2)
+
+      const stuck = fakeCore({ conflicts: 99 })
+      const app2 = yield* CoreLayout.make(stuck.core, options)
+      const error = yield* app2.newSpace({ name: "zz", folder: "/tmp/zz", argv: ["claude"] }).pipe(Effect.flip)
+      assert.match(error.message, /version moved/)
+      // The terminal started for it does not outlive the failure.
+      assert.isTrue(stuck.calls.some((c) => c.method === "terminal.kill"))
+    }).pipe(Effect.scoped))
+
+  it.live("answers the trust question only under the home folder", () =>
+    Effect.gen(function*() {
+      const screen = " Quick safety check: Is this a project you trust?\n Yes, I trust this folder?\n ❯ No, exit\n   Yes, I trust this folder\n"
+      const fake = fakeCore({ screen: screen.replace("Yes, I trust this folder?\n", "") })
+      const app = yield* CoreLayout.make(fake.core, options)
+      yield* app.newSpace({ name: "zz", folder: "/home/me/zz", argv: ["claude"] })
+      assert.deepStrictEqual(fake.calls.find((c) => c.method === "terminal.keys")?.params.keys, ["down", "enter"])
+
+      const outside = fakeCore({ screen })
+      const app2 = yield* CoreLayout.make(outside.core, options)
+      yield* app2.newSpace({ name: "zz", folder: "/home/me", argv: ["claude"] })
+      assert.isFalse(outside.calls.some((c) => c.method === "terminal.keys"))
+    }).pipe(Effect.scoped))
+
+  it("knows a trust screen and where trust is given", () => {
+    assert.deepStrictEqual(CoreLayout.trustKeys("Do you trust the files in this folder?\n❯ 1. Yes, proceed\n  2. No"), ["enter"])
+    assert.isUndefined(CoreLayout.trustKeys("❯ Try something"))
+    assert.isTrue(CoreLayout.trustable("/home/me/x", "/home/me"))
+    assert.isFalse(CoreLayout.trustable("/home/me", "/home/me"))
+    assert.isFalse(CoreLayout.trustable("/home/meow", "/home/me"))
+    assert.isFalse(CoreLayout.trustable("/tmp", "/home/me"))
+  })
+})

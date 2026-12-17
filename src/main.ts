@@ -13,6 +13,7 @@ import * as Adapters from "./chat/Adapters.ts"
 import { Chat } from "./chat/Chat.ts"
 import * as HookInstall from "./cli/hooks.ts"
 import { BridgeConfig, defaultPath } from "./Config.ts"
+import * as CoreLayout from "./core/CoreLayout.ts"
 import * as HerdrApp from "./core/HerdrApp.ts"
 import * as HerdrCore from "./core/HerdrCore.ts"
 
@@ -66,9 +67,20 @@ const run = (hooks: Stream.Stream<Hooks.HookMessage>, configPath: string) => Eff
   yield* reportStatus(configPath)
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
   const withSpawner = Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)
+  const core = yield* HerdrCore.HerdrCore
+  const layout = config.layout === undefined || config.layout === "auto"
+    ? (HerdrApp.onPath() ? "app" : "core")
+    : config.layout
+  yield* Effect.logInfo(`spaces and tabs through ${layout === "app" ? "herdr-app" : "herdr-core alone"}`)
+  const app: HerdrApp.HerdrApp = layout === "core" ? yield* CoreLayout.make(core) : {
+    closeTab: (id) => HerdrApp.closeTab(id).pipe(withSpawner),
+    newTab: (tab) => HerdrApp.newTab(tab).pipe(withSpawner),
+    newSpace: (space) => HerdrApp.newSpace(space).pipe(withSpawner),
+    closeSpace: (id) => HerdrApp.closeSpace(id).pipe(withSpawner)
+  }
   yield* Bridge.run({
     chat: yield* Chat,
-    core: yield* HerdrCore.HerdrCore,
+    core,
     hooks,
     agents: config.agents ?? {},
     ...(config.machine === undefined ? {} : { machine: config.machine }),
@@ -76,12 +88,7 @@ const run = (hooks: Stream.Stream<Hooks.HookMessage>, configPath: string) => Eff
     withoutDashboard: Object.entries(config.adapters).filter(([, section]) => section.dashboard === false).map(([name]) => name),
     progressEvery: "15 seconds",
     atDesk: () => LocalState.atDesk(),
-    app: {
-      closeTab: (id) => HerdrApp.closeTab(id).pipe(withSpawner),
-      newTab: (tab) => HerdrApp.newTab(tab).pipe(withSpawner),
-      newSpace: (space) => HerdrApp.newSpace(space).pipe(withSpawner),
-      closeSpace: (id) => HerdrApp.closeSpace(id).pipe(withSpawner)
-    }
+    app
   })
 })
 

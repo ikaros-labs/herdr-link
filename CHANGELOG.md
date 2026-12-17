@@ -6,6 +6,18 @@ What changed in each release of herdr-link. The format follows
 change the config or the chat protocol). Where it's heading:
 [roadmap](docs/roadmap.md).
 
+## Unreleased
+
+### Added
+
+- No herdr-app needed: `layout = "core"` makes and closes spaces and tabs
+  with herdr-core alone (the `herdr-app` document and `terminal.run`), for a
+  machine without the app window. The default `auto` uses the app when
+  `herdr-app` is on PATH. Agents started this way outlive the bridge; a
+  program name is looked up on PATH, `~/.local/bin` and the login shell; Claude
+  Code's "trust this folder?" is answered yes under the home folder
+  ([configuration](docs/configuration.md#layout)).
+
 ## 0.6.5 (2026-11-04)
 
 ### Added
