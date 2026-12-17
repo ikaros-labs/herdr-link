@@ -12,7 +12,7 @@ import { CoreError, type HerdrCore } from "../src/core/HerdrCore.ts"
 import type { Terminal } from "../src/core/Methods.ts"
 import { ActionId, MessageId, RoomId, ThreadId } from "../src/protocol/Chat.ts"
 import { createServer } from "node:http"
-import { mkdtempSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -674,6 +674,24 @@ describe("closed tabs and deleted threads", () => {
       assert.deepStrictEqual(Object.keys(saved.threads).sort(), ["tb1", "tb2", "tb3"])
     }))
 
+  it.effect("deletes a closed tab's thread at once for an adapter without an archive", () =>
+    Effect.gen(function*() {
+      const env = yield* setup
+      env.docs.set("herdr-app", { value: twoSpaces, version: 1 })
+      yield* Queue.offer(env.coreEvents, { _tag: "snapshot", seq: 1, terminals: [terminal("t1", { template: "claude" })] })
+      yield* Queue.offer(env.chatEvents, {
+        _tag: "adapter.connected",
+        adapter: "discord",
+        info: { name: "d", version: "0" },
+        capabilities: { ...capabilities, archive: false }
+      })
+      yield* Effect.all(Array.from({ length: 5 }, () => env.take))
+      yield* relayout(env, { spaces: [{ ...layout.spaces[0]!, tabs: [layout.spaces[0]!.tabs[0]!] }, twoSpaces.spaces[1]!] }, 2)
+      yield* Effect.all(Array.from({ length: 4 }, () => env.take)) // the two rooms and tabs left
+      const calls = yield* drain(env)
+      assert.deepStrictEqual(calls.map((c) => [c.method, c.params]), [["thread.delete", { thread: "thread-Shell Tab" }]])
+    }))
+
   it.effect("closes the tab when the owner deletes its thread", () =>
     Effect.gen(function*() {
       const env = yield* start
@@ -808,6 +826,29 @@ describe("new tabs from the platform and commands", () => {
         method: "space.new",
         params: { name: "web", folder: `${process.env.HOME}/p/web`, tab: "claude", argv: ["claude"], task: "hi" }
       })
+   
+
+      // No folder: ~/<name> when it exists, else ~/spaces/<name>; a word that is no path is the agent or the task.
+      const home = yield* Effect.sync(() => mkdtempSync(join(tmpdir(), "home-")))
+      const realHome = process.env.HOME
+      process.env.HOME = home
+      try {
+        yield* command("space new", { name: "zz-x", folder: "claude", task: "go" })
+        assert.deepStrictEqual((yield* Queue.take(env.appCalls)).params, {
+          name: "zz-x",
+          folder: join(home, "spaces", "zz-x"),
+          tab: "claude",
+          argv: ["claude"],
+          task: "go"
+        })
+        assert.isTrue(statSync(join(home, "spaces", "zz-x")).isDirectory())
+        mkdirSync(join(home, "mine"))
+        yield* command("space new", { name: "mine", folder: "fix", task: "it" })
+        assert.deepStrictEqual((yield* Queue.take(env.appCalls)).params, { name: "mine", folder: join(home, "mine"), task: "fix it" })
+      } finally {
+        process.env.HOME = realHome
+        rmSync(home, { recursive: true, force: true })
+      }
     }))
 })
 

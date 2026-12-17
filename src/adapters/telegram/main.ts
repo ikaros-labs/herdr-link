@@ -1,8 +1,11 @@
 /**
  * The Telegram adapter: a separate process speaking the Chat protocol on
- * stdin/stdout. Telegram has no rooms: every herdr tab is a topic of one
- * forum supergroup (named `✳️space / tab`), and `direct` is the bot's private
- * chat with the owner.
+ * stdin/stdout. One forum supergroup; every herdr space is a topic of it (a
+ * room), and the space's tabs live inside that topic (threads `<topic>:<key>`,
+ * see `Topics.ts`): their messages carry the tab's label, and the owner picks
+ * a tab by replying to its message (else the one last replied to, else the
+ * most recently active one). `/tab new [name]`, `/tab close` and `/tabs` work
+ * in a space's topic. `direct` is the bot's private chat with the owner.
  *
  * Everything inbound is checked against the owner's user id: whoever can
  * write in these topics can run code on the owner's machine.
@@ -11,9 +14,10 @@
  * `-100…`). Env: `TELEGRAM_TOKEN`. The bot must be an admin of the group
  * with "Manage topics", and the group must have topics turned on.
  *
- * Bots are never told about a deleted topic: the adapter checks its topics
- * every minute and reports the deleted ones. Closing a topic counts as
- * deleting it (its tab closes, the topic goes).
+ * A topic the owner makes is a new space with one agent tab, named after the
+ * topic. Bots are never told about a deleted topic: the adapter checks its
+ * topics every minute and reports the deleted ones (the space closes).
+ * Closing a space's topic asks first, then closes the space.
  *
  * Talks to the Bot API with fetch and long polling; no SDK.
  */
@@ -24,10 +28,12 @@ import { basename } from "node:path"
 import {
   type Action,
   ActionId,
+  type AgentInfo,
   type Attachment,
   type CommandSpec,
   MessageId,
   type Place,
+  RoomId,
   ThreadId
 } from "../../protocol/Chat.ts"
 import { ErrorCode } from "../../protocol/JsonRpc.ts"
@@ -35,6 +41,7 @@ import { AdapterToBridge, BridgeToAdapter } from "../../protocol/Methods.ts"
 import * as Peer from "../../protocol/Peer.ts"
 import * as StdioTransport from "../../protocol/StdioTransport.ts"
 import { menu, parseCommand, toHtml } from "./Text.ts"
+import { isTab, labelled, topicOf, Topics } from "./Topics.ts"
 
 StdioTransport.guardStdout()
 
@@ -55,6 +62,10 @@ const longestWait = 20
 const topicCheckEvery = "1 minute"
 /** What the Bot API says about a deleted topic; nothing else counts as gone. */
 const topicGone = /TOPIC_ID_INVALID|TOPIC_DELETED|thread not found/i
+/** A topic the owner makes becomes a space this long after it appears, so its first message is the agent's task. */
+const newTopicGrace = 2000
+/** Buttons the adapter answers itself (closing a tab or a space). */
+const ownAction = "tg:"
 
 /** Bots download files up to 20 MB. */
 const maxDownload = 20 * 1024 * 1024
@@ -78,6 +89,8 @@ class TelegramError extends Error {
 }
 
 const token = process.env.TELEGRAM_TOKEN ?? ""
+/** The Bot API server: Telegram's, or a local double for tests (list `TELEGRAM_API_BASE` in the section's `env`). */
+const apiBase = (process.env.TELEGRAM_API_BASE ?? "https://api.telegram.org").replace(/\/+$/, "")
 
 /** Never let the token reach a log line. */
 const scrub = (text: string) => (token === "" ? text : text.replaceAll(token, "<token>"))
@@ -88,7 +101,7 @@ const api = async <A>(method: string, params: Record<string, unknown> | FormData
   for (let attempt = 0;; attempt++) {
     let response: Response
     try {
-      response = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+      response = await fetch(`${apiBase}/bot${token}/${method}`, {
         method: "POST",
         ...(params instanceof FormData
           ? { body: params }
@@ -176,6 +189,7 @@ interface Session {
   readonly config: Config
   readonly me: User
   readonly commands: ReadonlyArray<CommandSpec>
+  readonly agents: ReadonlyArray<AgentInfo>
 }
 
 let session: Session | undefined
@@ -185,8 +199,13 @@ const current = () =>
     ? Effect.fail(rpcError(ErrorCode.InvalidRequest, "hello first"))
     : Effect.succeed(session)
 
-/** Topic names as last set or seen, so a sync renames only on a real change. */
-const topics = new Map<string, string>()
+/** Space topics and the tabs in them. Topic names as last set or seen, so a sync renames only on a real change. */
+const topics = new Topics()
+
+/** A topic the owner made, while its space is being created: `room.ensure` takes it instead of making one. */
+let claimed: { readonly topic: string; readonly name: string } | undefined
+/** Topics the owner made, collecting their first messages until their space exists. */
+const newTopics = new Map<string, Array<string>>()
 
 /** Short callback keys for action ids over Telegram's 64 bytes (in memory). */
 const longActions = new Map<string, string>()
@@ -202,7 +221,24 @@ const callbackData = (id: string) => {
 const target = (s: Session, place: Place) =>
   place.kind === "direct"
     ? { chat_id: s.config.owner }
-    : { chat_id: s.config.group, message_thread_id: Number(place.thread) }
+    : { chat_id: s.config.group, message_thread_id: Number(topicOf(place.thread)) }
+
+/** A tab's text gets its label. */
+const said = (place: Place, text: string) => {
+  const tab = place.kind === "thread" ? topics.tabs.get(place.thread) : undefined
+  return tab === undefined ? text : labelled(tab.label, text)
+}
+
+/** Renames a topic (only on a real change); false when it is gone. */
+const renameTopic = (s: Session, topic: string, name: string) =>
+  topics.rooms.get(topic) === name
+    ? Effect.succeed(true)
+    : telegram("editForumTopic", { chat_id: s.config.group, message_thread_id: Number(topic), name }).pipe(
+      Effect.as(true),
+      Effect.catchIf((error) => /TOPIC_NOT_MODIFIED/i.test(error.message), () => Effect.succeed(true)),
+      Effect.catchIf((error) => error.code === ErrorCode.NotFound, () => Effect.succeed(false)),
+      Effect.tap((alive) => Effect.sync(() => alive && topics.rooms.set(topic, name)))
+    )
 
 const keyboard = (actions: ReadonlyArray<Action>) => {
   const rows: Array<Array<{ text: string; callback_data: string }>> = []
@@ -245,7 +281,7 @@ const edit = (base: Record<string, unknown>, text: string | undefined, actions: 
 }
 
 const handlers = (): Peer.Handlers<typeof BridgeToAdapter> => ({
-  hello: ({ config, commands }) =>
+  hello: ({ config, commands, agents }) =>
     Effect.gen(function*() {
       const decoded = yield* Schema.decodeUnknownEffect(Config)(config).pipe(
         Effect.mapError((issue) => rpcError(ErrorCode.InvalidConfig, `config: ${issue.message}`))
@@ -272,14 +308,22 @@ const handlers = (): Peer.Handlers<typeof BridgeToAdapter> => ({
         )
       }
       yield* telegram("deleteWebhook") // long polling needs no webhook
-      if (commands.length > 0) yield* telegram("setMyCommands", { commands: menu(commands) })
-      session = { config: decoded, me, commands }
+      yield* telegram("setMyCommands", {
+        commands: [
+          ...menu(commands),
+          { command: "tab", description: "In a space's topic: /tab new [name] opens a tab, /tab close closes the one you last addressed" },
+          { command: "tabs", description: "In a space's topic: its tabs and what they are doing" }
+        ]
+      })
+      session = { config: decoded, me, commands, agents: agents ?? [] }
       yield* Effect.logInfo(`logged in as @${me.username} on ${group.title ?? decoded.group}`)
       return {
         protocol: 1 as const,
         adapter: { name: "telegram", version },
         capabilities: {
-          rooms: false,
+          rooms: true,
+          archive: false,
+          status: true,
           direct: true,
           threadCreation: true,
           actions: true,
@@ -294,47 +338,65 @@ const handlers = (): Peer.Handlers<typeof BridgeToAdapter> => ({
       }
     }),
 
-  "room.ensure": () => Effect.fail(rpcError(ErrorCode.Unsupported, "Telegram has no rooms")),
-  "room.delete": () => Effect.fail(rpcError(ErrorCode.Unsupported, "Telegram has no rooms")),
-  "thread.status": () => Effect.void,
-
-  "thread.ensure": ({ thread, name }) =>
+  "room.ensure": ({ room, name }) =>
     Effect.gen(function*() {
       const s = yield* current()
-      const wanted = name?.slice(0, 128)
-      if (thread !== undefined) {
-        if (wanted === undefined || topics.get(thread) === wanted) return { thread, created: false }
-        // Also tells whether the topic still exists (there is no getForumTopic).
-        const renamed = yield* telegram("editForumTopic", {
-          chat_id: s.config.group,
-          message_thread_id: Number(thread),
-          name: wanted
-        }).pipe(
-          Effect.as(true),
-          Effect.catchIf((error) => /TOPIC_NOT_MODIFIED/i.test(error.message), () => Effect.succeed(true)),
-          Effect.catchIf((error) => error.code === ErrorCode.NotFound, () => Effect.succeed(false))
-        )
-        if (renamed) {
-          topics.set(thread, wanted)
-          return { thread, created: false }
-        }
-      }
-      if (wanted === undefined) {
-        return yield* rpcError(thread === undefined ? ErrorCode.InvalidParams : ErrorCode.NotFound, "no such topic, and no name to create one")
+      const wanted = name.slice(0, 128)
+      if (room !== undefined && (yield* renameTopic(s, room, wanted))) return { room, created: false }
+      if (claimed !== undefined && (wanted === claimed.name || wanted.startsWith(`${claimed.name} · `))) {
+        // The owner's own new topic is this space's room.
+        const topic = claimed.topic
+        claimed = undefined
+        yield* renameTopic(s, topic, wanted)
+        return { room: RoomId.make(topic), created: false }
       }
       const created = yield* telegram<{ message_thread_id: number }>("createForumTopic", { chat_id: s.config.group, name: wanted })
       const id = String(created.message_thread_id)
-      topics.set(id, wanted)
+      topics.rooms.set(id, wanted)
       yield* Effect.logInfo(`created topic ${wanted} (${id})`)
-      return { thread: ThreadId.make(id), created: true }
+      return { room: RoomId.make(id), created: true }
+    }),
+
+  "room.delete": ({ room }) =>
+    Effect.gen(function*() {
+      const s = yield* current()
+      const name = topics.rooms.get(room) ?? room
+      topics.forgetTopic(room)
+      yield* telegram("deleteForumTopic", { chat_id: s.config.group, message_thread_id: Number(room) })
+      yield* Effect.logInfo(`deleted topic ${name}`)
+      return {}
+    }),
+
+  "thread.status": ({ thread, state }) => Effect.sync(() => topics.status(thread, state)),
+
+  "thread.ensure": ({ room, thread, name }) =>
+    Effect.gen(function*() {
+      const s = yield* current()
+      if (thread !== undefined && isTab(thread) && (room === undefined || topicOf(thread) === room)) {
+        if (name !== undefined) topics.set(thread, name)
+        else if (!topics.tabs.has(thread)) topics.set(thread, "?")
+        return { thread, created: false }
+      }
+      if (thread !== undefined && !isTab(thread)) {
+        // A topic of its own from before topics per space: it gives way to the space's topic.
+        yield* telegram("deleteForumTopic", { chat_id: s.config.group, message_thread_id: Number(thread) }).pipe(Effect.ignore)
+        yield* Effect.logInfo(`deleted old tab topic ${thread}; the tab now lives in its space's topic`)
+      }
+      if (room === undefined || name === undefined) {
+        return yield* rpcError(ErrorCode.InvalidParams, "a tab needs its space's room and a name")
+      }
+      return { thread: ThreadId.make(topics.add(room, name)), created: true }
     }),
 
   "thread.delete": ({ thread }) =>
     Effect.gen(function*() {
       const s = yield* current()
+      if (isTab(thread)) {
+        topics.forget(thread)
+        return {}
+      }
       yield* telegram("deleteForumTopic", { chat_id: s.config.group, message_thread_id: Number(thread) })
-      yield* Effect.logInfo(`deleted topic ${topics.get(thread) ?? thread}`)
-      topics.delete(thread)
+      yield* Effect.logInfo(`deleted topic ${thread}`)
       return {}
     }),
 
@@ -351,20 +413,21 @@ const handlers = (): Peer.Handlers<typeof BridgeToAdapter> => ({
       const all = files ?? []
       let first: TgMessage | undefined
       if (text !== "" || all.length === 0) {
-        first = yield* sendText({ ...base, ...markup, link_preview_options: { is_disabled: true } }, text === "" ? " " : text)
+        first = yield* sendText({ ...base, ...markup, link_preview_options: { is_disabled: true } }, text === "" ? " " : said(place, text))
       }
       for (const [index, file] of all.entries()) {
         const last = index === all.length - 1
         const sent = yield* sendFile({ ...target(s, place), ...quiet }, file.path, file.name, first === undefined && last ? markup : {})
         first ??= sent
       }
+      if (place.kind === "thread" && isTab(place.thread)) topics.spoke(String(first!.message_id), place.thread)
       return { message: MessageId.make(String(first!.message_id)) }
     }),
 
   "message.edit": ({ place, message, text, actions }) =>
     Effect.gen(function*() {
       const s = yield* current()
-      yield* edit({ chat_id: target(s, place).chat_id, message_id: Number(message) }, text, actions)
+      yield* edit({ chat_id: target(s, place).chat_id, message_id: Number(message) }, text === undefined ? undefined : said(place, text), actions)
       return {}
     }),
 
@@ -385,20 +448,23 @@ const handlers = (): Peer.Handlers<typeof BridgeToAdapter> => ({
     Effect.gen(function*() {
       const s = yield* current()
       const quiet = silent === true ? { disable_notification: true } : {}
-      const sent = yield* sendText({ ...target(s, place), ...quiet, reply_markup: keyboard(choices) }, text)
+      const sent = yield* sendText({ ...target(s, place), ...quiet, reply_markup: keyboard(choices) }, said(place, text))
+      if (place.kind === "thread" && isTab(place.thread)) topics.spoke(String(sent.message_id), place.thread)
       return { message: MessageId.make(String(sent.message_id)) }
     })
 })
 
 // Inbound
 
-const placeOf = (s: Session, message: TgMessage): Place | undefined => {
+/** Where a message landed: the owner's private chat, or a topic of the group (General carries none: nothing of ours). */
+const whereOf = (s: Session, message: TgMessage): { readonly kind: "direct" } | { readonly kind: "topic"; readonly topic: string } | undefined => {
   if (message.chat.type === "private" && String(message.chat.id) === s.config.owner) return { kind: "direct" }
   if (String(message.chat.id) !== s.config.group) return undefined
-  // The General topic carries no thread: nothing of ours lives there.
   if (message.is_topic_message !== true || message.message_thread_id === undefined) return undefined
-  return { kind: "thread", thread: ThreadId.make(String(message.message_thread_id)) }
+  return { kind: "topic", topic: String(message.message_thread_id) }
 }
+
+const stateIcon: Record<string, string> = { working: "⏳", done: "✅", blocked: "⚠️", idle: "💤", error: "❌", gone: "⏹" }
 
 const attachments = (message: TgMessage) =>
   Effect.gen(function*() {
@@ -420,7 +486,7 @@ const attachments = (message: TgMessage) =>
       if (file.file_path === undefined) continue
       out.push({
         name,
-        url: `https://api.telegram.org/file/bot${token}/${file.file_path}`,
+        url: `${apiBase}/file/bot${token}/${file.file_path}`,
         size,
         ...(ref.mime_type === undefined ? {} : { contentType: ref.mime_type })
       })
@@ -436,32 +502,180 @@ const run = Effect.gen(function*() {
     handlers
   })
 
+  const replyIn = (s: Session, topic: string, to: number, text: string, actions?: ReadonlyArray<Action>) =>
+    sendText({
+      chat_id: s.config.group,
+      message_thread_id: Number(topic),
+      reply_parameters: { message_id: to, allow_sending_without_reply: true },
+      ...(actions === undefined ? {} : { reply_markup: keyboard(actions) })
+    }, text).pipe(Effect.asVoid)
+
+  /** The owner made a topic: a new space named after it, with one agent tab; what they write meanwhile is its task. */
+  const topicCreated = (s: Session, topic: string, name: string) =>
+    topics.rooms.has(topic) ? Effect.void : Effect.sync(() => newTopics.set(topic, [])).pipe(
+      // Registered before the next update is read, so the topic's first message waits for its space.
+      Effect.andThen(makeSpace(s, topic, name).pipe(Effect.forkScoped)),
+      Effect.asVoid
+    )
+
+  const makeSpace = (s: Session, topic: string, name: string) =>
+    Effect.gen(function*() {
+      yield* Effect.sleep(newTopicGrace)
+      const task = (newTopics.get(topic) ?? []).join("\n\n").trim()
+      const agent = s.agents[0]
+      claimed = { topic, name }
+      const made = yield* peer.request("space.create", {
+        name,
+        ...(agent === undefined ? {} : { agent: agent.name }),
+        ...(agent === undefined || task === "" ? {} : { task })
+      }).pipe(Effect.result)
+      claimed = undefined
+      newTopics.delete(topic)
+      if (made._tag === "Failure") {
+        yield* sendText({ chat_id: s.config.group, message_thread_id: Number(topic) }, `⚠️ Cannot make a space for this topic: ${made.failure.message}`)
+      } else {
+        yield* Effect.logInfo(`topic ${name} (${topic}) is a new space`)
+      }
+    }).pipe(Effect.catchCause((cause) => Effect.logError(cause)))
+
+  /** `/tab new [name] [task]`, `/tab close`, `/tabs` in a space's topic. */
+  const tabCommand = (s: Session, topic: string, message: TgMessage, command: string, sub: string, rest: string) =>
+    Effect.gen(function*() {
+      const reply = (text: string, actions?: ReadonlyArray<Action>) => replyIn(s, topic, message.message_id, text, actions)
+      if (!topics.rooms.has(topic)) return yield* reply("Use /tab in a space's topic.")
+      const current = topics.route(topic)
+      if (command === "tabs" || sub === "" || sub === "list") {
+        const tabs = topics.in(topic)
+        if (tabs.length === 0) return yield* reply("No tabs here. /tab new opens one.")
+        const lines = tabs.map(([id, tab]) =>
+          `${id === current ? "→ " : "• "}**${tab.label}** — ${stateIcon[tab.state ?? ""] ?? ""} ${tab.state ?? "starting"}`.replace("—  ", "— ")
+        )
+        return yield* reply([`**${topics.rooms.get(topic)}**`, ...lines, "", "Reply to a tab's message to talk to it; → gets the rest."].join("\n"))
+      }
+      if (sub === "new") {
+        const agent = s.agents[0]
+        if (agent === undefined) return yield* reply("No agents in the config.")
+        const [name = "", ...task] = rest.trim().split(/\s+/)
+        const thread = topics.add(topic, `${agent.emoji}${name || "new"}`)
+        topics.address(topic, thread)
+        yield* peer.notify("thread.created", {
+          room: RoomId.make(topic),
+          thread: ThreadId.make(thread),
+          name,
+          agent: agent.name,
+          ...(task.length === 0 ? {} : { task: task.join(" ") })
+        })
+        return yield* reply(`${agent.emoji} ${agent.name} is starting in a new tab${name === "" ? "" : ` **${name}**`}; your next message here goes to it.`)
+      }
+      if (sub === "close") {
+        const tab = current === undefined ? undefined : topics.tabs.get(current)
+        if (current === undefined || tab === undefined) return yield* reply("No tab here to close.")
+        return yield* reply(`Close **${tab.label}**? Its agent ends.`, [
+          { id: ActionId.make(`${ownAction}closetab:${current}`), label: "Close it", style: "danger" },
+          { id: ActionId.make(`${ownAction}keep`), label: "Keep it" }
+        ])
+      }
+      return yield* reply("/tab new [name] [task] · /tab close · /tabs")
+    })
+
+  /** Closing a space's topic closes the space, once confirmed (Keep reopens the topic). */
+  const topicClosed = (s: Session, topic: string) =>
+    Effect.gen(function*() {
+      const name = topics.rooms.get(topic)
+      if (name === undefined) return // not a space's topic
+      const tabs = topics.in(topic).length
+      yield* sendText({
+        chat_id: s.config.group,
+        message_thread_id: Number(topic),
+        reply_markup: keyboard([
+          { id: ActionId.make(`${ownAction}closespace:${topic}`), label: "Close the space", style: "danger" },
+          { id: ActionId.make(`${ownAction}keepspace:${topic}`), label: "Keep it" }
+        ])
+      }, `Close the space **${name}**${tabs === 0 ? "" : ` and end its ${tabs === 1 ? "tab" : `${tabs} tabs`}`}?`)
+    })
+
+  /** The adapter's own buttons. */
+  const ownPressed = (s: Session, message: TgMessage, action: string) =>
+    Effect.gen(function*() {
+      const done = (text: string) => edit({ chat_id: s.config.group, message_id: message.message_id }, text, [])
+      const [, verb = "", arg = ""] = /^tg:(\w+):?(.*)$/.exec(action) ?? []
+      switch (verb) {
+        case "closetab": {
+          const tab = topics.tabs.get(arg)
+          if (tab === undefined) return yield* done("That tab is gone already.")
+          topics.forget(arg)
+          yield* peer.notify("thread.deleted", { thread: ThreadId.make(arg) })
+          return yield* done(`Closed **${tab.label}**.`)
+        }
+        case "keep":
+          return yield* done("Kept.")
+        case "closespace": {
+          if (!topics.rooms.has(arg)) return yield* done("That space is gone already.")
+          yield* Effect.logInfo(`closing the space of topic ${topics.rooms.get(arg)} (${arg})`)
+          topics.forgetTopic(arg)
+          yield* peer.notify("room.deleted", { room: RoomId.make(arg) })
+          yield* telegram("deleteForumTopic", { chat_id: s.config.group, message_thread_id: Number(arg) }).pipe(Effect.ignore)
+          return
+        }
+        case "keepspace":
+          yield* telegram("reopenForumTopic", { chat_id: s.config.group, message_thread_id: Number(arg) }).pipe(Effect.ignore)
+          return yield* done("Kept open.")
+      }
+    })
+
   const onMessage = (s: Session, message: TgMessage) =>
     Effect.gen(function*() {
       if (message.from === undefined || message.from.is_bot || String(message.from.id) !== s.config.owner) return
       const inGroup = String(message.chat.id) === s.config.group
-      if (inGroup && message.forum_topic_created !== undefined && message.message_thread_id !== undefined) {
-        const thread = String(message.message_thread_id)
-        topics.set(thread, message.forum_topic_created.name)
-        return yield* peer.notify("thread.created", { thread: ThreadId.make(thread), name: message.forum_topic_created.name })
+      const topicId = message.message_thread_id === undefined ? undefined : String(message.message_thread_id)
+      if (inGroup && topicId !== undefined) {
+        if (message.forum_topic_created !== undefined) return yield* topicCreated(s, topicId, message.forum_topic_created.name)
+        if (message.forum_topic_edited !== undefined) {
+          topics.rooms.delete(topicId) // the next sync puts herdr's name back
+          return
+        }
+        if (message.forum_topic_closed !== undefined) return yield* topicClosed(s, topicId)
       }
-      if (inGroup && message.forum_topic_edited !== undefined && message.message_thread_id !== undefined) {
-        topics.delete(String(message.message_thread_id)) // the next sync puts herdr's name back
-        return
-      }
-      if (inGroup && message.forum_topic_closed !== undefined && message.message_thread_id !== undefined) {
-        // Bots never hear of a deleted topic; closing one is how the owner closes its tab.
-        const thread = String(message.message_thread_id)
-        yield* peer.notify("thread.deleted", { thread: ThreadId.make(thread) })
-        yield* telegram("deleteForumTopic", { chat_id: s.config.group, message_thread_id: Number(thread) }).pipe(Effect.ignore)
-        topics.delete(thread)
-        return
-      }
-      const place = placeOf(s, message)
-      if (place === undefined) return
+      const where = whereOf(s, message)
+      if (where === undefined) return
       const text = message.text ?? message.caption ?? ""
+      const seen = () =>
+        telegram("setMessageReaction", {
+          chat_id: s.config.group,
+          message_id: message.message_id,
+          reaction: [{ type: "emoji", emoji: "👀" }]
+        }).pipe(Effect.ignore)
 
-      if (message.text !== undefined && message.entities?.[0]?.type === "bot_command" && message.entities[0].offset === 0) {
+      const early = where.kind === "topic" ? newTopics.get(where.topic) : undefined
+      if (early !== undefined) {
+        // The topic's space is not made yet: this becomes its agent's first task.
+        if (text.trim() !== "") early.push(text)
+        return yield* seen()
+      }
+      const isCommand = message.text !== undefined && message.entities?.[0]?.type === "bot_command" && message.entities[0].offset === 0
+      if (isCommand && where.kind === "topic") {
+        const own = /^\/(tabs|tab)(?:@(\w+))?(?:\s+(\S+))?\s*([\s\S]*)$/i.exec(text)
+        if (own !== null && (own[2] === undefined || own[2].toLowerCase() === (s.me.username ?? "").toLowerCase())) {
+          return yield* tabCommand(s, where.topic, message, own[1]!.toLowerCase(), (own[3] ?? "").toLowerCase(), own[4] ?? "")
+        }
+      }
+
+      const replied = message.reply_to_message
+      // In a topic, a message that replies to nothing points at the topic's first message.
+      const replyTo = replied === undefined || replied.forum_topic_created !== undefined || replied.message_id === message.message_thread_id
+        ? undefined
+        : MessageId.make(String(replied.message_id))
+      let place: Place
+      if (where.kind === "direct") place = { kind: "direct" }
+      else if (topics.rooms.has(where.topic)) {
+        const tab = topics.route(where.topic, replyTo)
+        if (tab === undefined) {
+          return yield* replyIn(s, where.topic, message.message_id, "No tab in this space yet: /tab new opens one.")
+        }
+        place = { kind: "thread", thread: ThreadId.make(tab) }
+      } else place = { kind: "thread", thread: ThreadId.make(where.topic) } // not a space's topic: the bridge ignores it
+
+      if (isCommand) {
         const parsed = parseCommand(text, s.commands, s.me.username ?? "")
         const reply = (answer: string) =>
           sendText({ ...target(s, place), reply_parameters: { message_id: message.message_id, allow_sending_without_reply: true } }, answer)
@@ -481,11 +695,6 @@ const run = Effect.gen(function*() {
       }
 
       const files = yield* attachments(message)
-      const replied = message.reply_to_message
-      // In a topic, a message that replies to nothing points at the topic's first message.
-      const replyTo = replied === undefined || replied.forum_topic_created !== undefined || replied.message_id === message.message_thread_id
-        ? undefined
-        : MessageId.make(String(replied.message_id))
       yield* peer.notify("message.received", {
         place,
         message: MessageId.make(String(message.message_id)),
@@ -504,8 +713,14 @@ const run = Effect.gen(function*() {
       const message = query.message
       const data = query.data === undefined ? undefined : (longActions.get(query.data) ?? query.data)
       if (message === undefined || data === undefined || data === "") return
-      const place = placeOf(s, message)
-      if (place === undefined) return
+      const where = whereOf(s, message)
+      if (where === undefined) return
+      if (data.startsWith(ownAction) && where.kind === "topic") return yield* ownPressed(s, message, data)
+      // A button on a tab's message belongs to that tab.
+      const speaker = topics.speaker(String(message.message_id))
+      const place: Place = where.kind === "direct"
+        ? { kind: "direct" }
+        : { kind: "thread", thread: ThreadId.make(speaker ?? topics.route(where.topic) ?? where.topic) }
       yield* peer.notify("action.pressed", {
         place,
         message: MessageId.make(String(message.message_id)),
@@ -548,19 +763,19 @@ const run = Effect.gen(function*() {
   yield* Effect.forkScoped(poll.pipe(Effect.retry(Schedule.spaced("5 seconds"))))
 
   // A topic the owner deleted: "renaming" it to its own name fails only then
-  // (a live one answers TOPIC_NOT_MODIFIED). Its tab then closes, as on Discord.
+  // (a live one answers TOPIC_NOT_MODIFIED). Its space then closes, as on Discord.
   const checkTopics = Effect.gen(function*() {
     const s = session
     if (s === undefined) return
-    for (const [thread, name] of [...topics]) {
-      const gone = yield* telegram("editForumTopic", { chat_id: s.config.group, message_thread_id: Number(thread), name }).pipe(
+    for (const [topic, name] of [...topics.rooms]) {
+      const gone = yield* telegram("editForumTopic", { chat_id: s.config.group, message_thread_id: Number(topic), name }).pipe(
         Effect.as(false),
         Effect.catch((error) => Effect.succeed(topicGone.test(error.message)))
       )
-      if (!gone || topics.get(thread) !== name) continue
-      topics.delete(thread)
-      yield* Effect.logInfo(`topic ${name} (${thread}) was deleted`)
-      yield* peer.notify("thread.deleted", { thread: ThreadId.make(thread) })
+      if (!gone || topics.rooms.get(topic) !== name) continue
+      topics.forgetTopic(topic)
+      yield* Effect.logInfo(`topic ${name} (${topic}) was deleted; closing its space`)
+      yield* peer.notify("room.deleted", { room: RoomId.make(topic) })
     }
   })
   yield* Effect.forkScoped(

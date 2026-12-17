@@ -15,8 +15,8 @@ The machine-readable reference is [`schema/chat.openrpc.json`](../schema/chat.op
 
 | herdr-link says | means | Discord | Telegram | Slack (for example) |
 | --- | --- | --- | --- | --- |
-| **room** | a herdr space | a category | none (`rooms: false`: topics named `space / tab`) | a channel section |
-| **thread** | a herdr tab | a text channel | a forum topic | a channel |
+| **room** | a herdr space | a category | a forum topic | a channel section |
+| **thread** | a herdr tab | a text channel | a tab inside the space's topic: its messages are labelled with the tab, replies pick it (`<topic>:<key>`) | a channel |
 | **direct** | the owner's private chat with the bot | the DM | the private chat | the DM |
 | **action** | a button under a message | a button | an inline keyboard button | a block button |
 
@@ -89,6 +89,7 @@ The machine-readable reference is [`schema/chat.openrpc.json`](../schema/chat.op
 | `files` | attachments are neither sent nor received |
 | `maxText` | the bridge splits longer text into several messages |
 | `maxActions` | the most buttons the bridge puts under one message |
+| `archive` (optional) | (default true with rooms) false: a closed tab's thread is deleted at once instead of moving to the archive room, for threads that are not things of their own (Telegram's tabs inside a space's topic) |
 | `status` (optional) | no `thread.status` notifications (chat apps don't need them: their messages say it) |
 
 ## Bridge → adapter

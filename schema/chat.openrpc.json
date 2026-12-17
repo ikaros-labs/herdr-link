@@ -800,11 +800,11 @@
         },
         {
           "name": "folder",
-          "required": true,
+          "required": false,
           "schema": {
             "type": "string",
             "minLength": 1,
-            "description": "Where its terminals start; `~` is the home folder."
+            "description": "Where its terminals start; `~` is the home folder. Default: `~/<name>` when that folder exists, else `~/spaces/<name>` (made)."
           }
         },
         {
@@ -1016,6 +1016,10 @@
             "minimum": 0,
             "maximum": 9007199254740991,
             "description": "Most actions or choices on one message."
+          },
+          "archive": {
+            "type": "boolean",
+            "description": "false: a closed tab's thread is deleted at once instead of moving to an archive room (for adapters whose threads are not things of their own). Default true with rooms."
           },
           "status": {
             "type": "boolean",

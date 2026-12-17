@@ -17,6 +17,22 @@ change the config or the chat protocol). Where it's heading:
   program name is looked up on PATH, `~/.local/bin` and the login shell; Claude
   Code's "trust this folder?" is answered yes under the home folder
   ([configuration](docs/configuration.md#layout)).
+- `/space new name` without a folder: `~/<name>` when that folder exists,
+  else `~/spaces/<name>` (made); `space.create`'s `folder` is optional too.
+- Capability `archive: false`: a closed tab's thread is deleted at once
+  instead of moving to the archive room.
+- `TELEGRAM_API_BASE` (listed in the section's `env`) points the Telegram
+  adapter at another Bot API server, such as a local double for tests.
+
+### Changed
+
+- Telegram: one topic per herdr space instead of one per tab. A tab's
+  messages start with its name in bold; replying to one talks to that tab, a
+  plain message goes to the tab last replied to, else the most recently active
+  one. `/tab new [name]`, `/tab close` (after a confirm) and `/tabs` work in a
+  space's topic. A topic the owner creates is a new space with an agent tab;
+  closing a space's topic asks, then closes the space; deleting it closes the
+  space. The old per-tab topics are deleted on the first start.
 
 ## 0.6.5 (2026-11-04)
 

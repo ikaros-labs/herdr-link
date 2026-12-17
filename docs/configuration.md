@@ -84,7 +84,7 @@ The Telegram adapter's settings (`herdr-link telegram` finds both; env
 | key | |
 | --- | --- |
 | `owner` | your Telegram user ID: the only person the bot listens to |
-| `group` | the ID of your group (`-100…`): a supergroup with **Topics** on, where every herdr tab becomes a topic `✳️space / tab` |
+| `group` | the ID of your group (`-100…`): a supergroup with **Topics** on, where every herdr space becomes a topic and its tabs talk inside it |
 
 ```toml
 [adapters.telegram]

@@ -75,7 +75,10 @@ adapters. Each port is an Effect `Context.Service`; tests use fakes.
   connection reopened after a core restart; `events`: a snapshot, then decoded
   events, a fresh snapshot after a reconnect or `missed`), `Spaces.ts` (the
   `herdr-app` document), `HerdrApp.ts` (`herdr-app do tab.new / tab.close /
-  space.new`).
+  space.new`), `CoreLayout.ts` (the same without the app: edits the
+  `herdr-app` document with version retries, `terminal.run` with the
+  `herdr.space` / `herdr.tab` labels and no parent; config `layout = auto |
+  core | app`).
 - `src/bridge/`: `Bridge.ts` (the router, one loop over core events, chat
   events, hook messages and timers, so its state needs no locks), `Store.ts`
   (id mapping in the core doc `herdr-link`), `Hooks.ts` (the hook socket),
@@ -115,7 +118,16 @@ adapters. Each port is an Effect `Context.Service`; tests use fakes.
   label, "ram / main"; a `labels` event that changes it resyncs), an unnamed
   tab by its place (1, 2…). Rooms and threads made by hand are never touched. An
   adapter without `rooms` gets top-level threads named `<space> / <tab>`, and
-  a closed tab's thread is deleted (no archive).
+  a closed tab's thread is deleted (no archive); so is one of an adapter with
+  `archive: false`.
+- **Telegram: a topic per space.** Rooms are forum topics; a tab is a thread
+  `<topic>:<key>` inside one (`Topics.ts`): its posts start with `**label** ·`,
+  the owner's message goes to the replied-to tab, else the one last replied
+  to, else the most recently active (`thread.status`). `/tab new|close` and
+  `/tabs` are the adapter's own; an owner-made topic → `space.create` (its
+  `room.ensure` takes that topic); closing a space's topic asks first. A stored
+  thread that is a bare topic id (per-tab topics) is deleted and replaced on
+  the first sync.
 - **Owner → agent:** a message in a tab's thread → `terminal.send` to the tab's
   agent terminal (attachments via `terminal.put` first), then 👀. `blocked` /
   `finished` errors are answered in the thread.
