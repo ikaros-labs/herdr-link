@@ -169,7 +169,9 @@ the bot's `/` menu. Nothing else to set.
   goes to the tab you last replied to, else the most recently active one.
   `/tab new [name]` opens another Claude tab in the topic's space, `/tab
   close` closes the one you last addressed (after a confirm), `/tabs` lists
-  them, `/exit` closes the whole space (asking first when it has several
+  them (`/tab` alone gives the same as buttons; `/space` alone in the DM or
+  General makes, closes or lists spaces with buttons and a folder picker),
+  `/exit` closes the whole space (asking first when it has several
   tabs), `/help` shows all of this. A topic you create is a new space with a Claude tab, named after the
   topic, in `~/<name>` if that folder exists, else `~/spaces/<name>`; the
   message you create it with is the agent's first task. Closing the topic

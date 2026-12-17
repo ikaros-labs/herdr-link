@@ -24,6 +24,7 @@
 import { NodeRuntime } from "@effect/platform-node"
 import { Effect, Logger, Schedule, Schema } from "effect"
 import { readFile } from "node:fs/promises"
+import { homedir } from "node:os"
 import { basename } from "node:path"
 import {
   type Action,
@@ -43,6 +44,7 @@ import * as StdioTransport from "../../protocol/StdioTransport.ts"
 import { helpText, menuOf } from "./Help.ts"
 import { parseCommand, toHtml } from "./Text.ts"
 import { exitHint, exitPlan, isTab, labelled, ownCommand, topicOf, Topics } from "./Topics.ts"
+import * as Wizard from "./Wizard.ts"
 
 StdioTransport.guardStdout()
 
@@ -207,6 +209,22 @@ const topics = new Topics()
 let claimed: { readonly topic: string; readonly name: string } | undefined
 /** Topics the owner made, collecting their first messages until their space exists. */
 const newTopics = new Map<string, Array<string>>()
+
+/**
+ * Open wizards (`/space`, `/tab`), one per chat (a topic counts as its own
+ * chat), in memory: where their message is, and the ForceReply prompt they
+ * wait on.
+ */
+interface OpenWizard {
+  wizard: Wizard.Wizard
+  readonly base: Record<string, unknown>
+  readonly message: number
+  prompt?: number
+}
+const wizards = new Map<string, OpenWizard>()
+let nextWizard = 1
+const wizardAction = /^w:(\w+):(\w+[+-]?)$/
+const chatKey = (message: TgMessage) => `${message.chat.id}:${message.is_topic_message === true ? (message.message_thread_id ?? "") : ""}`
 
 /** Short callback keys for action ids over Telegram's 64 bytes (in memory). */
 const longActions = new Map<string, string>()
@@ -459,6 +477,12 @@ const whereOf = (s: Session, message: TgMessage): { readonly kind: "direct" } | 
   return { kind: "topic", topic: String(message.message_thread_id) }
 }
 
+/** `/space` alone (or `/space@bot`): the wizard; `/space new …` stays the typed shortcut. */
+const isWizardCommand = (text: string, s: Session) => {
+  const match = /^\/space(?:@(\w+))?\s*$/i.exec(text.trim())
+  return match !== null && (match[1] === undefined || match[1].toLowerCase() === (s.me.username ?? "").toLowerCase())
+}
+
 const stateIcon: Record<string, string> = { working: "⏳", done: "✅", blocked: "⚠️", idle: "💤", error: "❌", gone: "⏹" }
 
 const attachments = (message: TgMessage) =>
@@ -533,13 +557,168 @@ const run = Effect.gen(function*() {
       }
     }).pipe(Effect.catchCause((cause) => Effect.logError(cause)))
 
-  /** `/tab new [name] [task]`, `/tab close`, `/tabs` in a space's topic. */
+  /** A new agent tab in a space's topic; what to tell the owner. */
+  const openTab = (s: Session, topic: string, name: string, task: string) =>
+    Effect.gen(function*() {
+      const agent = s.agents[0]
+      if (agent === undefined) return "No agents in the config."
+      const thread = topics.add(topic, `${agent.emoji}${name || "new"}`)
+      topics.address(topic, thread)
+      yield* peer.notify("thread.created", {
+        room: RoomId.make(topic),
+        thread: ThreadId.make(thread),
+        name,
+        agent: agent.name,
+        ...(task === "" ? {} : { task })
+      })
+      return `${agent.emoji} ${agent.name} is starting in a new tab${name === "" ? "" : ` **${name}**`}; your next message here goes to it.`
+    })
+
+  /** Closes a tab (its agent ends). */
+  const closeTab = (thread: string) =>
+    Effect.gen(function*() {
+      topics.forget(thread)
+      yield* peer.notify("thread.deleted", { thread: ThreadId.make(thread) })
+    })
+
+  // Wizards
+
+  const wizardContext = (s: Session): Wizard.Context => ({
+    home: homedir(),
+    now: Date.now(),
+    spaces: [...topics.rooms].map(([topic, name]) => ({
+      topic,
+      name,
+      tabs: topics.in(topic).map(([thread, tab]) => ({ thread, label: tab.label, ...(tab.state === undefined ? {} : { state: tab.state }) }))
+    })),
+    link: (topic) => `https://t.me/c/${s.config.group.replace(/^-100/, "")}/${topic}`
+  })
+
+  const showWizard = (s: Session, open: OpenWizard) => {
+    const shown = Wizard.view(open.wizard, wizardContext(s))
+    return edit({ chat_id: open.base.chat_id, message_id: open.message }, shown.text, shown.actions)
+  }
+
+  /** Ends a wizard: its ForceReply prompt goes, and it waits for nothing more. */
+  const forgetWizard = (key: string, open: OpenWizard) =>
+    Effect.gen(function*() {
+      if (wizards.get(key) === open) wizards.delete(key)
+      if (open.prompt !== undefined) {
+        yield* telegram("deleteMessage", { chat_id: open.base.chat_id, message_id: open.prompt }).pipe(Effect.ignore)
+        delete open.prompt
+      }
+    })
+
+  /** `/space` (or `/tab` in a space's topic) without arguments: one message, edited step by step. */
+  const startWizard = (s: Session, message: TgMessage, topic?: string) =>
+    Effect.gen(function*() {
+      const key = chatKey(message)
+      const old = wizards.get(key)
+      if (old !== undefined) {
+        // One wizard per chat: the old one stops.
+        yield* forgetWizard(key, old)
+        old.wizard = { ...old.wizard, step: { kind: "cancelled" } }
+        yield* showWizard(s, old).pipe(Effect.ignore)
+      }
+      const wizard = Wizard.start((nextWizard++).toString(36), Date.now(), topic)
+      const base: Record<string, unknown> = {
+        chat_id: message.chat.id,
+        ...(message.is_topic_message === true && message.message_thread_id !== undefined ? { message_thread_id: message.message_thread_id } : {})
+      }
+      const shown = Wizard.view(wizard, wizardContext(s))
+      const sent = yield* sendText({ ...base, reply_markup: keyboard(shown.actions) }, shown.text)
+      wizards.set(key, { wizard, base, message: sent.message_id })
+    })
+
+  /** Applies a wizard's step: shows it, then carries out its effect. */
+  const advance = (s: Session, key: string, open: OpenWizard, outcome: ReturnType<typeof Wizard.press>) =>
+    Effect.gen(function*() {
+      open.wizard = outcome.wizard
+      const effect = outcome.effect
+      if (open.prompt !== undefined && effect?.kind !== "ask") {
+        yield* telegram("deleteMessage", { chat_id: open.base.chat_id, message_id: open.prompt }).pipe(Effect.ignore)
+        delete open.prompt
+      }
+      yield* showWizard(s, open)
+      if (effect?.kind === "ask") {
+        if (open.prompt !== undefined) yield* telegram("deleteMessage", { chat_id: open.base.chat_id, message_id: open.prompt }).pipe(Effect.ignore)
+        const prompt = yield* telegram<TgMessage>("sendMessage", {
+          ...open.base,
+          text: effect.prompt,
+          reply_markup: { force_reply: true, selective: true, input_field_placeholder: effect.prompt.slice(0, 64) }
+        })
+        open.prompt = prompt.message_id
+      } else if (effect?.kind === "create") {
+        const agent = s.agents[0]
+        const made = yield* peer.request("space.create", {
+          name: effect.name,
+          ...(effect.folder === undefined ? {} : { folder: effect.folder }),
+          ...(agent === undefined ? {} : { agent: agent.name }),
+          ...(agent === undefined || effect.task === undefined ? {} : { task: effect.task })
+        }).pipe(Effect.result)
+        if (made._tag === "Failure") {
+          open.wizard = { ...open.wizard, step: { kind: "said", text: `⚠️ Cannot make **${effect.name}**: ${made.failure.message}` } }
+        } else {
+          const folder = effect.folder === undefined ? `~/spaces/${effect.name}` : Wizard.shown(effect.folder, homedir())
+          open.wizard = {
+            ...open.wizard,
+            step: { kind: "created", name: effect.name, folder, ...(made.success.room === undefined ? {} : { topic: made.success.room }) }
+          }
+          yield* Effect.logInfo(`wizard made space ${effect.name}`)
+        }
+        yield* showWizard(s, open)
+      } else if (effect?.kind === "closeSpace") {
+        yield* closeSpace(s, effect.topic)
+      } else if (effect?.kind === "newTab") {
+        open.wizard = { ...open.wizard, step: { kind: "said", text: yield* openTab(s, effect.topic, "", "") } }
+        yield* showWizard(s, open)
+      } else if (effect?.kind === "closeTab") {
+        yield* closeTab(effect.thread)
+      }
+      if (Wizard.finished(open.wizard.step)) yield* forgetWizard(key, open)
+    })
+
+  /** A wizard's button. */
+  const wizardPressed = (s: Session, message: TgMessage, data: string) =>
+    Effect.gen(function*() {
+      const [, id = "", action = ""] = wizardAction.exec(data) ?? []
+      const key = chatKey(message)
+      const open = wizards.get(key)
+      if (open === undefined || open.wizard.id !== id || open.message !== message.message_id) {
+        // A wizard that is over (expired, replaced, or before a restart): its buttons go.
+        return yield* edit({ chat_id: message.chat.id, message_id: message.message_id }, "⌛ This expired; send /space again.", [])
+      }
+      yield* advance(s, key, open, Wizard.press(open.wizard, action, wizardContext(s)))
+    })
+
+  /** The owner's message, when a wizard in its chat waits for a typed answer: true if it took it. */
+  const wizardTyped = (s: Session, message: TgMessage, text: string) =>
+    Effect.gen(function*() {
+      const key = chatKey(message)
+      const open = wizards.get(key)
+      if (open === undefined || !Wizard.waitsForText(open.wizard)) return false
+      // In a space's topic, only a reply to the prompt: the rest goes to the agents.
+      if (open.base.message_thread_id !== undefined && message.reply_to_message?.message_id !== open.prompt) return false
+      if (Date.now() > open.wizard.expires) {
+        // Too late: the message is handled as if there were no wizard.
+        open.wizard = { ...open.wizard, step: { kind: "expired" } }
+        yield* showWizard(s, open).pipe(Effect.ignore)
+        yield* forgetWizard(key, open)
+        return false
+      }
+      yield* advance(s, key, open, Wizard.typed(open.wizard, text, wizardContext(s)))
+      yield* telegram("deleteMessage", { chat_id: message.chat.id, message_id: message.message_id }).pipe(Effect.ignore)
+      return true
+    })
+
+  /** `/tab new [name] [task]`, `/tab close`, `/tabs` in a space's topic; `/tab` alone opens the wizard. */
   const tabCommand = (s: Session, topic: string, message: TgMessage, command: string, sub: string, rest: string) =>
     Effect.gen(function*() {
       const reply = (text: string, actions?: ReadonlyArray<Action>) => replyIn(s, topic, message.message_id, text, actions)
       if (!topics.rooms.has(topic)) return yield* reply("Use /tab in a space's topic.")
       const current = topics.route(topic)
-      if (command === "tabs" || sub === "" || sub === "list") {
+      if (command === "tab" && sub === "") return yield* startWizard(s, message, topic)
+      if (command === "tabs" || sub === "list") {
         const tabs = topics.in(topic)
         if (tabs.length === 0) return yield* reply("No tabs here. /tab new opens one.")
         const lines = tabs.map(([id, tab]) =>
@@ -548,19 +727,8 @@ const run = Effect.gen(function*() {
         return yield* reply([`**${topics.rooms.get(topic)}**`, ...lines, "", "Reply to a tab's message to talk to it; → gets the rest."].join("\n"))
       }
       if (sub === "new") {
-        const agent = s.agents[0]
-        if (agent === undefined) return yield* reply("No agents in the config.")
         const [name = "", ...task] = rest.trim().split(/\s+/)
-        const thread = topics.add(topic, `${agent.emoji}${name || "new"}`)
-        topics.address(topic, thread)
-        yield* peer.notify("thread.created", {
-          room: RoomId.make(topic),
-          thread: ThreadId.make(thread),
-          name,
-          agent: agent.name,
-          ...(task.length === 0 ? {} : { task: task.join(" ") })
-        })
-        return yield* reply(`${agent.emoji} ${agent.name} is starting in a new tab${name === "" ? "" : ` **${name}**`}; your next message here goes to it.`)
+        return yield* reply(yield* openTab(s, topic, name, task.join(" ")))
       }
       if (sub === "close") {
         const tab = current === undefined ? undefined : topics.tabs.get(current)
@@ -630,8 +798,7 @@ const run = Effect.gen(function*() {
         case "closetab": {
           const tab = topics.tabs.get(arg)
           if (tab === undefined) return yield* done("That tab is gone already.")
-          topics.forget(arg)
-          yield* peer.notify("thread.deleted", { thread: ThreadId.make(arg) })
+          yield* closeTab(arg)
           return yield* done(`Closed **${tab.label}**.`)
         }
         case "keep":
@@ -660,6 +827,7 @@ const run = Effect.gen(function*() {
       if (own !== undefined) {
         return yield* reply(own.name === "help" ? helpText(s.commands, "elsewhere") : own.name === "exit" ? exitHint : "Use /tab inside a space's topic.")
       }
+      if (isWizardCommand(text, s)) return yield* startWizard(s, message)
       const parsed = parseCommand(text, s.commands, s.me.username ?? "")
       if (parsed._tag === "usage") return yield* reply(parsed.text)
       if (parsed._tag !== "command") return
@@ -686,6 +854,8 @@ const run = Effect.gen(function*() {
       const text = message.text ?? message.caption ?? ""
       const isCommand = message.text !== undefined && message.entities?.[0]?.type === "bot_command" && message.entities[0].offset === 0
       const own = isCommand ? ownCommand(text, s.me.username ?? "") : undefined
+      // A wizard's typed answer (its name, its task): never a command, never forwarded.
+      if (!isCommand && message.text !== undefined && (yield* wizardTyped(s, message, text))) return
       if (inGroup && isCommand && message.is_topic_message !== true) return yield* generalCommand(s, message, text, own)
       const where = whereOf(s, message)
       if (where === undefined) return
@@ -733,6 +903,7 @@ const run = Effect.gen(function*() {
       } else place = { kind: "thread", thread: ThreadId.make(where.topic) } // not a space's topic: the bridge ignores it
 
       if (isCommand) {
+        if (isWizardCommand(text, s)) return yield* startWizard(s, message)
         const parsed = parseCommand(text, s.commands, s.me.username ?? "")
         const reply = (answer: string) =>
           sendText({ ...target(s, place), reply_parameters: { message_id: message.message_id, allow_sending_without_reply: true } }, answer)
@@ -768,6 +939,8 @@ const run = Effect.gen(function*() {
       const message = query.message
       const data = query.data === undefined ? undefined : (longActions.get(query.data) ?? query.data)
       if (message === undefined || data === undefined || data === "") return
+      const inOurChats = String(message.chat.id) === s.config.group || String(message.chat.id) === s.config.owner
+      if (data.startsWith("w:") && inOurChats) return yield* wizardPressed(s, message, data)
       const where = whereOf(s, message)
       if (where === undefined) return
       if (data.startsWith(ownAction) && where.kind === "topic") return yield* ownPressed(s, message, data)

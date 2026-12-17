@@ -44,6 +44,7 @@ import * as Spaces from "../core/Spaces.ts"
 import type { Action, Capabilities, OutgoingFile, Place } from "../protocol/Chat.ts"
 import { ActionId, MessageId, RoomId, ThreadId } from "../protocol/Chat.ts"
 import { ErrorCode } from "../protocol/JsonRpc.ts"
+import { folderName } from "../protocol/Names.ts"
 import type { AdapterToBridge, Params, Result } from "../protocol/Methods.ts"
 import { RpcError } from "../protocol/Peer.ts"
 import type { HookMessage, Question } from "./Hooks.ts"
@@ -134,7 +135,7 @@ const expandHome = (folder: string) => folder.trim().replace(/^~(?=\/|$)/, proce
  */
 export const defaultFolder = (name: string, home = process.env.HOME ?? homedir()) =>
   Effect.sync(() => {
-    const base = name.trim().replace(/[^\p{L}\p{N}._-]+/gu, "-").replace(/^[-.]+|-+$/g, "") || "space"
+    const base = folderName(name) || "space"
     const own = join(home, base)
     if (statSync(own, { throwIfNoEntry: false })?.isDirectory() === true) return own
     const made = join(home, "spaces", base)

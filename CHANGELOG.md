@@ -41,6 +41,14 @@ change the config or the chat protocol). Where it's heading:
   command with its syntax and an example, plus how messages pick a tab. Inside
   a space's topic it leads with the topic's commands. The `/` menu and the help
   come from one list.
+- Telegram `/space` alone opens a wizard: one message, edited step by step,
+  with buttons to make a space (name, then a folder picker over `~` that never
+  offers `~` itself, hidden folders or anything outside it, then an optional
+  first task; the result links the new topic), close one (a confirm listing
+  its tabs) or list them with their tabs' states. `/space new <name> …` stays
+  as the typed shortcut. Inside a space's topic, `/tab` alone gives New tab /
+  Close a tab / Tabs. Only the owner's taps count; a wizard expires after 10
+  minutes, one per chat.
 - Telegram commands work in the group's General topic too (`/space new`,
   `/status`, `/space@bot …`), answered there.
 

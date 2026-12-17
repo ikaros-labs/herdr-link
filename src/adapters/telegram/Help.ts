@@ -54,12 +54,12 @@ export const helpText = (bridge: ReadonlyArray<CommandSpec>, where: "topic" | "e
     .map(line)
   const anywhere = specs.filter((spec) => !inTopic.has(spec.name)).map(line)
   const spaces = [
-    "**Spaces**",
+    "**Spaces**: just send /space (buttons: new space with a folder picker, close one, list)",
     "• A new topic in the group = a new space with Claude, in `~/<name>` if that folder exists, else `~/spaces/<name>`",
     ...anywhere
   ]
   const tabs = [
-    where === "topic" ? "**This topic is a space**" : "**Inside a space's topic**",
+    where === "topic" ? "**This topic is a space**: /tab alone gives buttons" : "**Inside a space's topic**: /tab alone gives buttons",
     ...topic,
     "• A plain message → the tab you last replied to, else the most recently active one",
     "• Swipe-reply to a tab's message → that tab",
