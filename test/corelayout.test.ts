@@ -42,6 +42,8 @@ const fakeCore = (options: { conflicts?: number; screen?: string } = {}) => {
         case "terminal.keys":
           live.get(params.terminal)!.status = "idle"
           return Effect.succeed({ turn: 0, status: "idle" })
+        case "terminal.label":
+          return Effect.succeed({})
         case "terminal.kill":
           return Effect.succeed({})
         case "terminal.rm":
@@ -67,8 +69,15 @@ describe("CoreLayout", () => {
       const created = yield* app.newSpace({ name: "zz", folder: "/home/me/zz", tab: "claude", argv: ["claude", "-x"], task: "hi" })
       const run = fake.calls.find((c) => c.method === "terminal.run")!.params
       assert.deepStrictEqual(run.argv, ["/bin/claude", "-x"])
-      assert.deepStrictEqual(run.labels, { "herdr.space": created.space, "herdr.tab": created.tab })
       assert.isTrue(run.no_parent)
+      // Labelled only once its tab is in the layout (a running herdr-app adopts a labelled stray terminal).
+      assert.isUndefined(run.labels)
+      const methods = fake.calls.map((c) => c.method)
+      assert.isTrue(methods.indexOf("terminal.label") > methods.lastIndexOf("doc.set"))
+      assert.deepStrictEqual(fake.calls.find((c) => c.method === "terminal.label")!.params.labels, {
+        "herdr.space": created.space,
+        "herdr.tab": created.tab
+      })
       const spaces = yield* Spaces.decode(fake.doc())
       assert.deepStrictEqual(spaces.map((s) => s.name), ["keep", "zz"])
       assert.deepStrictEqual(spaces[1]!.tabs, [{ id: created.tab!, name: "claude", terminals: [created.terminal!] }])

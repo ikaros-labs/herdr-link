@@ -5,8 +5,10 @@
  * The layout is the core document `herdr-app` (see `Spaces.ts`), written with
  * optimistic versions: read, change, write with the version read, and on a
  * `conflict` (the app wrote meanwhile) read again, a few times at most. A new
- * tab's program runs with `terminal.run`, labelled `herdr.space` /
- * `herdr.tab` like the app's own, without a parent so it outlives the bridge.
+ * tab's program runs with `terminal.run`, without a parent so it outlives the
+ * bridge, and gets the labels `herdr.space` / `herdr.tab` (as the app's own)
+ * only once its tab is in the layout: a running herdr-app adopts a labelled
+ * terminal it cannot find into a space of its own.
  *
  * A program that is not a path is looked up on PATH (and `~/.local/bin`),
  * else in the login shell: herdr-core starts programs without the user's
@@ -179,21 +181,26 @@ export const make = Effect.fnUntraced(function*(
       return undefined
     })
 
-  /** Starts `argv` in `folder` for a tab, ready (or given up waiting) when it returns. */
-  const start = (folder: string, argv: ReadonlyArray<string>, space: string, tab: string) =>
+  /** Starts `argv` in `folder`, ready (or given up waiting) when it returns. Unlabelled until placed. */
+  const start = (folder: string, argv: ReadonlyArray<string>) =>
     Effect.gen(function*() {
       const [program, ...rest] = argv
       if (program === undefined) return yield* Effect.fail(new Error("no program to run"))
       const terminal = yield* core.call("terminal.run", {
         argv: [resolveName(program), ...rest],
         cwd: folder,
-        labels: { "herdr.space": space, "herdr.tab": tab },
         no_parent: true,
         outlive_parent: true
       })
       yield* settle(terminal.address, trustable(folder, home), options.readyWithin ?? readyWithin)
       return terminal.address
     })
+
+  /** Labels a placed terminal with its space and tab, as herdr-app does. */
+  const label = (terminal: string, space: string, tab: string) =>
+    core.call("terminal.label", { terminal, labels: { "herdr.space": space, "herdr.tab": tab } }).pipe(
+      Effect.catch((error) => Effect.logWarning(`cannot label ${terminal}: ${error.message}`))
+    )
 
   /** The first message, once the agent is idle (or after a minute anyway), in the background. */
   const sendTask = (terminal: string, task: string | undefined) =>
@@ -225,7 +232,7 @@ export const make = Effect.fnUntraced(function*(
     newTab: ({ space, name, folder, argv, task }) =>
       Effect.gen(function*() {
         const tab = tabWith(name, "")
-        const terminal = yield* start(folder, argv, space, tab.id)
+        const terminal = yield* start(folder, argv)
         tab.root.children![0]!.content = { terminal }
         let found = false
         yield* update((doc) => {
@@ -238,6 +245,7 @@ export const make = Effect.fnUntraced(function*(
           yield* end([terminal])
           return yield* Effect.fail(new Error(`no space ${space}`))
         }
+        yield* label(terminal, space, tab.id)
         yield* sendTask(terminal, task)
         return { space, tab: tab.id, terminal }
       }).pipe(Effect.mapError(asError)),
@@ -246,7 +254,7 @@ export const make = Effect.fnUntraced(function*(
       Effect.gen(function*() {
         const space: SpaceDoc = { id: newId("sp"), name, folder, tabs: [] }
         const tab = argv === undefined ? undefined : tabWith(tabName ?? "", "")
-        const terminal = argv === undefined || tab === undefined ? undefined : yield* start(folder, argv, space.id, tab.id)
+        const terminal = argv === undefined || tab === undefined ? undefined : yield* start(folder, argv)
         if (tab !== undefined && terminal !== undefined) {
           tab.root.children![0]!.content = { terminal }
           space.tabs.push(tab)
@@ -255,7 +263,10 @@ export const make = Effect.fnUntraced(function*(
           doc.spaces.push(space)
           return true
         }).pipe(Effect.tapError(() => end(terminal === undefined ? [] : [terminal])))
-        if (terminal !== undefined) yield* sendTask(terminal, task)
+        if (terminal !== undefined && tab !== undefined) {
+          yield* label(terminal, space.id, tab.id)
+          yield* sendTask(terminal, task)
+        }
         return {
           space: space.id,
           ...(tab === undefined ? {} : { tab: tab.id }),

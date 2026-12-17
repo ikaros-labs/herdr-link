@@ -133,6 +133,12 @@ export const CoreMethods = {
   ),
   "terminal.kill": request("terminal.kill", "End the program.", TerminalRef, Schema.Json),
   "terminal.rm": request("terminal.rm", "Remove a finished terminal.", TerminalRef, Schema.Json),
+  "terminal.label": request(
+    "terminal.label",
+    "Set labels (`key=` removes one).",
+    Schema.Struct({ terminal: Schema.String, labels: Labels }),
+    Schema.Json
+  ),
   "templates.list": request(
     "templates.list",
     "Templates by name.",
