@@ -9,6 +9,7 @@
 | config | `~/.config/herdr-link/config.toml` (or `$HERDR_LINK_CONFIG`, or `herdr-link run <path>`) |
 | secrets | `~/.config/herdr-link/.env` (`KEY=value` lines, readable only by you) |
 | hook socket | `~/.local/state/herdr-link/hooks.sock` (or `$HERDR_LINK_SOCKET`) |
+| herdr-core socket | found as `hc` finds it: `$HC_TERMINAL_SOCKET` or `$HC_SOCKET` if set, else the first that exists of `$XDG_RUNTIME_DIR/herdr-core/default.sock`, `/run/user/<uid>/herdr-core/default.sock`, the path herdr-core wrote into `~/.local/state/herdr-core/default/core.lock`, and `~/.local/state/herdr-core/default/default.sock`. The bridge logs which one it uses; `herdr-link doctor` shows it, or where it looked |
 | logs | macOS: `~/Library/Logs/herdr-link.log`; Linux: `journalctl --user -u herdr-link` |
 | state | herdr-core's own document store (doc `herdr-link`): which room and thread belong to which space and tab |
 

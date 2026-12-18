@@ -95,8 +95,13 @@ const checkSystem = async (): Promise<Group> => {
   }
 
   const core = await Probe.core()
-  if (core.ok) findings.push(okay(`herdr-core ${core.version}`))
-  else if (Probe.onPath("hc")) findings.push(fail("herdr-core is installed but not running", core.error, startCore))
+  if (core.ok) findings.push(okay(`herdr-core ${core.version} at ${core.socket.path} (${core.socket.source})`))
+  else if (Probe.onPath("hc")) {
+    const where = core.socket.found || core.socket.tried.length === 1
+      ? core.error
+      : `No socket found; looked at:\n${core.socket.tried.map((c) => `      ${c.path} (${c.source})`).join("\n")}\n      If it runs elsewhere, set HC_TERMINAL_SOCKET.`
+    findings.push(fail("herdr-core is installed but not running", where, startCore))
+  }
   else {
     findings.push(fail("herdr-core is not installed", `Install it: ${coreInstall}`, {
       label: `install herdr-core (${coreInstall})`,

@@ -23,7 +23,8 @@ groups with topics/admin checks and user ids, prints the config section),
 `status [--json]` (reads `status.json`), `desk on | off`, `adapter <name>
 on | off` / `adapter <name> dashboard on | off` (one line of the TOML, then a
 service restart), `mod install | uninstall` (the herdr-app bar),
-`doctor [--fix] [--yes]` (every check knows its fix: hooks,
+`doctor [--fix] [--yes]` (shows the herdr-core socket it found, or where it
+looked; every check knows its fix: hooks,
 service, Message Content intent, `hc server start`, `init`; installing herdr
 through its official script `curl -fsSL https://releases.herdr.dev/core/install.sh | sh`
 (app: `.../app/install.sh`) only after asking), `run`, `service install | uninstall | status |
@@ -286,9 +287,15 @@ rest goes to the adapter in `hello`. Agent keys verified live:
 
 ## herdr-core facts
 
-- JSON-RPC 2.0, one message per line; unix socket
-  `~/.local/state/herdr-core/default/default.sock` (also `$HC_TERMINAL_SOCKET`
-  inside herdr terminals). Full schema: `hc schema`. Handshake `hello` with
+- JSON-RPC 2.0, one message per line; unix socket found as `hc` 0.1.21 finds
+  it (`core/Socket.ts`): `$HC_TERMINAL_SOCKET` (set inside herdr terminals) or
+  `$HC_SOCKET`, else the first that exists of
+  `$XDG_RUNTIME_DIR/herdr-core/<HC_SESSION|default>.sock`,
+  `/run/user/<uid>/herdr-core/…` (hc's fallback without `XDG_RUNTIME_DIR`),
+  the path the core wrote into `<state>/herdr-core/<session>/core.lock` (any
+  platform; macOS's runtime folder is undocumented), then the old
+  `~/.local/state/herdr-core/default/default.sock`. `hc` with an `HC_SESSION`
+  that has no core starts one. Full schema: `hc schema`. Handshake `hello` with
   `generation: 1`.
 - After `events.subscribe` a plain connection carries **only** notifications,
   so subscriptions use their own connection. Notifications: `event`

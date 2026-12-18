@@ -73,6 +73,13 @@ change the config or the chat protocol). Where it's heading:
   a group) act exactly as without it. A command for another bot is ignored,
   never forwarded to an agent, and commands now work in a space whose topic
   has no tab yet.
+- herdr-core's socket is found as `hc` finds it: `HC_TERMINAL_SOCKET` or
+  `HC_SOCKET`, else the first that exists of `$XDG_RUNTIME_DIR/herdr-core/`,
+  `/run/user/<uid>/herdr-core/`, the path herdr-core records in its
+  `core.lock`, and the old `~/.local/state/herdr-core/default/default.sock`.
+  On Linux the bridge used to look only at the last one and loop on "cannot
+  connect" until `HC_TERMINAL_SOCKET` was set by hand. The bridge logs the
+  socket it uses; `herdr-link doctor` shows it, or every place it looked.
 - Telegram: an agent's replies and its progress messages are rich messages
   (Bot API 10.1+, `sendRichMessage`): its Markdown reaches Telegram as
   written, so headings, tables, task lists, footnotes, code blocks with their

@@ -2,6 +2,7 @@
  * The bridge: `herdr-link [run] [config.toml]`. Starts the adapters, connects to
  * herdr-core, listens for agent hooks and runs the bridge core.
  */
+import { describe, resolveCoreSocket } from "./core/Socket.ts"
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
 import { Effect, Layer, Schedule, type Stream } from "effect"
 import { ChildProcessSpawner } from "effect/process"
@@ -95,12 +96,14 @@ const run = (hooks: Stream.Stream<Hooks.HookMessage>, configPath: string) => Eff
 const main = (configPath: string | undefined) => Effect.gen(function*() {
   const path = configPath ?? (yield* defaultPath)
   yield* Effect.logInfo(`config: ${path}`)
+  const socket = resolveCoreSocket()
+  yield* (socket.found ? Effect.logInfo(describe(socket)) : Effect.logWarning(describe(socket)))
   // First, so a second bridge stops before it starts adapters.
   const hooks = yield* Hooks.listen(Hooks.defaultSocket())
   return yield* run(hooks, path).pipe(
     Effect.provide(Layer.mergeAll(
       Adapters.layer.pipe(Layer.provideMerge(BridgeConfig.layerFile(path))),
-      HerdrCore.layer()
+      HerdrCore.layer(socket.path)
     ))
   )
 }).pipe(

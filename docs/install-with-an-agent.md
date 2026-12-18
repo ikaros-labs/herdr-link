@@ -56,7 +56,10 @@ command -v herdr-app  # the herdr app
   `curl -fsSL https://releases.herdr.dev/app/install.sh | sh` (app). The
   owner opens the herdr app once afterwards.
 - **herdr-core installed but not running** (`hc server status` says so):
-  `hc server start`.
+  `hc server start`. If `hc server status` answers but `herdr-link doctor`
+  still says not running, doctor lists the socket paths it looked at; set
+  `HC_TERMINAL_SOCKET` to the one herdr-core uses (the path in
+  `~/.local/state/herdr-core/default/core.lock`).
 
 ### 2. Install the package
 
