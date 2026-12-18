@@ -24,7 +24,7 @@ export type Question = typeof Question.Type
 
 export const HookMessage = Schema.Struct({
   terminal: Schema.NonEmptyString,
-  event: Schema.Literals(["Stop", "StopFailure", "Notification", "PreToolUse"]),
+  event: Schema.Literals(["Stop", "StopFailure", "Notification", "PreToolUse", "UserPromptSubmit"]),
   text: Schema.optionalKey(Schema.String),
   kind: Schema.optionalKey(Schema.String),
   message: Schema.optionalKey(Schema.String),

@@ -6,6 +6,17 @@
 # layout = "auto"      # who makes spaces and tabs: "app" (herdr-app), "core" (herdr-core alone,
 #                      # no app window needed) or "auto" (app when herdr-app is on PATH, else core)
 
+# This machine's defaults; /settings in the chat changes them (kept in
+# ~/.local/state/herdr-link/settings.json, which wins until "Reset to config").
+# [settings]
+# ack = "message"          # your message to an agent: "message" (a silent reply that shows the
+#                          # turn's progress, deleted when the reply comes), "reaction" (👀) or "none"
+# mirror = "on"           # prompts typed into a Claude tab at the computer shown in its thread ("off": not)
+# claude_mode = "default"  # --permission-mode of new Claude tabs: default (Claude's own settings),
+#                          # bypassPermissions, acceptEdits, manual, plan
+# claude_model = "default" # --model of new Claude tabs: default, an alias (fable, opus, sonnet) or a full name
+# folders = "~"            # where new spaces' folders go and the folder picker starts (~ or inside it)
+
 [adapters.discord]
 command = ["herdr-link-discord"]   # argv of the adapter process
 env = ["DISCORD_TOKEN"]              # env vars the adapter may see (besides PATH, HOME, ...)

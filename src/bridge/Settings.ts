@@ -1,6 +1,7 @@
 /**
  * This machine's settings, changed from the chat (`/settings`): how the
- * owner's messages are acknowledged, the permission mode and model of new
+ * owner's messages are acknowledged, whether prompts typed at the computer
+ * are shown in the chat, the permission mode and model of new
  * Claude tabs, and where new spaces' folders go.
  *
  * Each value comes from `settings.json` in the state folder when the owner
@@ -14,8 +15,8 @@ import { join, sep } from "node:path"
 import type { Settings as ConfigSettings } from "../Config.ts"
 import { stateDir } from "./LocalState.ts"
 
-export type Key = "ack" | "claude_mode" | "claude_model" | "folders"
-export const keys: ReadonlyArray<Key> = ["ack", "claude_mode", "claude_model", "folders"]
+export type Key = "ack" | "mirror" | "claude_mode" | "claude_model" | "folders"
+export const keys: ReadonlyArray<Key> = ["ack", "mirror", "claude_mode", "claude_model", "folders"]
 export type Ack = "message" | "reaction" | "none"
 export type Source = "here" | "config" | "default"
 
@@ -68,6 +69,15 @@ export const defs: Readonly<Record<Key, Def>> = {
       { value: "none", label: "Nothing" }
     ],
     check: (value) => (["message", "reaction", "none"].includes(value) ? undefined : "one of message, reaction, none")
+  },
+  mirror: {
+    label: "Mirror desk prompts",
+    fallback: "on",
+    choices: [
+      { value: "on", label: "On: shown in the tab's thread" },
+      { value: "off", label: "Off" }
+    ],
+    check: (value) => (value === "on" || value === "off" ? undefined : "on or off")
   },
   claude_mode: {
     label: "Mode of new Claude tabs",

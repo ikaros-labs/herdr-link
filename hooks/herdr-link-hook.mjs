@@ -2,8 +2,11 @@
 // The shared agent hook (Claude Code and Grok use the same format). Forwards
 // the turn's final reply to herdr-link over its unix socket, and before each
 // tool call the agent's latest note (its short text between actions), which
-// herdr-link shows as the turn's progress. Plain Node, no dependencies. Never
-// blocks the agent: prints nothing, always exits 0.
+// herdr-link shows as the turn's progress, and a prompt submitted in the tab
+// (UserPromptSubmit), which herdr-link shows in the chat when it didn't type
+// it itself. Plain Node, no dependencies. Never blocks the agent: prints
+// nothing (UserPromptSubmit's output would reach the model), always exits 0.
+// Outside herdr (no HC_TERMINAL_ID) it does nothing.
 import { closeSync, fstatSync, openSync, readFileSync, readSync } from "node:fs"
 import { connect } from "node:net"
 import { homedir } from "node:os"
@@ -11,7 +14,7 @@ import { join } from "node:path"
 
 const terminal = process.env.HC_TERMINAL_ID
 const socket = process.env.HERDR_LINK_SOCKET ?? join(homedir(), ".local/state/herdr-link/hooks.sock")
-const forwarded = new Set(["Stop", "StopFailure", "Notification", "PreToolUse"])
+const forwarded = new Set(["Stop", "StopFailure", "Notification", "PreToolUse", "UserPromptSubmit"])
 const maxText = 32768
 /** Before a tool call only the transcript's end is read: it can grow to many megabytes. */
 const tailBytes = 256 * 1024
@@ -141,6 +144,13 @@ const main = () => {
   if (input.agent_id || input.subagentType) return // subagents report to their parent, not to the owner
   const reason = field(input, "reason")
   if (event === "Stop" && reason !== undefined && reason !== "end_turn") return // session-end Stop (Grok)
+
+  if (event === "UserPromptSubmit") {
+    const prompt = field(input, "prompt")
+    // The prompt waits for this hook: give up fast.
+    if (prompt !== undefined) send({ terminal, event, text: prompt.slice(0, maxText) }, 500)
+    return
+  }
 
   if (event === "PreToolUse") {
     const transcript = field(input, "transcript_path", "transcriptPath")

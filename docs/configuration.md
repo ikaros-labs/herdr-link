@@ -60,6 +60,30 @@ starts programs without your shell setup. Claude Code's "trust this folder?"
 is answered yes for folders under your home folder (never the home folder
 itself); elsewhere it waits for you in herdr.
 
+### `[settings]`
+
+This machine's defaults. The owner changes them from the chat with
+`/settings` (Telegram: in the private chat or General); a value set there is
+kept in `settings.json` (see [While it runs](#while-it-runs)), wins over the
+one here, and applies at once, without a restart, until **Reset to config**.
+
+| key | |
+| --- | --- |
+| `ack` | how your message to an agent is acknowledged: `message` (default) posts a silent "⏳ on it…" reply that becomes the turn's progress message and is deleted when the turn ends, so the reply (or a prompt) comes as a new message that pushes; `reaction` puts 👀 on it; `none` posts nothing until the reply. |
+| `mirror` | `on` (default): a prompt typed into a Claude tab at the computer shows in its thread, quoted, silent ([desk prompts](agents.md#desk-prompts)); `off`: not shown. |
+| `claude_mode` | `--permission-mode` for the Claude tabs herdr-link starts: `default` (no flag: Claude's own settings decide), `bypassPermissions`, `acceptEdits`, `manual`, `plan` (also `auto`, `dontAsk`). Not added when the agent's `argv` already passes `--permission-mode` or `--dangerously-skip-permissions`. |
+| `claude_model` | `--model` for those tabs: `default` (no flag), an alias `claude --help` documents (`fable`, `opus`, `sonnet`) or a full model name. Not added when `argv` already passes `--model`. |
+| `folders` | where new spaces' default folders go (`<folders>/<name>`) and where the `/space` folder picker starts (it never goes above it): `~` (default) or a folder inside it. |
+
+A Claude tab is an agent whose program (or template) is `claude`. `/mode` in a
+tab switches the mode of one running Claude; see [agents](agents.md#claude-codes-permission-mode).
+
+```toml
+[settings]
+ack = "reaction"
+claude_model = "opus"
+```
+
 ### `[adapters.<name>]`
 
 One section per chat app. The bridge starts each as its own process.
@@ -109,6 +133,9 @@ a restart, next to the hook socket:
 - `state.json`: `{"desk": true}` while you are at the computer: new messages
   go out without a push. Written by `herdr-link desk on | off` and the Herdr
   bar; read on every message.
+- `settings.json`: the [settings](#settings) changed from the chat
+  (`/settings`), e.g. `{"ack": "reaction"}`; read when a value is needed, so a
+  change applies at once. Delete it to go back to `config.toml`'s.
 - `status.json`: what the bridge is doing (version, each chat app connected or
   its error, the hooks, the desk switch), rewritten on every change and at
   least every 30 s, `running: false` when it stops. `herdr-link status

@@ -90,6 +90,14 @@ const helpText = [
 
 const stateIcon: Record<string, string> = { working: "⏳", done: "✅", blocked: "⚠️", idle: "💤", error: "❌" }
 
+/** How a prompt typed at the computer shows in the chat: quoted, at most ~3500 characters. */
+export const deskPrompt = (prompt: string, max = 3500) => {
+  const trimmed = prompt.trim()
+  const chars = [...trimmed]
+  const text = chars.length > max ? `${chars.slice(0, max).join("").trimEnd()}…` : trimmed
+  return `**🖥 you** ·\n${text.split("\n").map((line) => `> ${line}`.trimEnd()).join("\n")}`
+}
+
 /** A tab name from a task: its first words. */
 export const slug = (task: string) =>
   task.toLowerCase().match(/[\p{L}\p{N}]+/gu)?.slice(0, 3).join("-").slice(0, 24) || "task"
@@ -257,6 +265,45 @@ export const run = Effect.fnUntraced(function*(options: {
   const archiveName = options.machine === undefined ? archiveBase : `${archiveBase} · ${options.machine}`
   /** When each terminal's last hook reply arrived (ms). */
   const lastReply = new Map<string, number>()
+
+  /**
+   * What the bridge typed into agents itself (messages, first tasks), so the
+   * agent's UserPromptSubmit of it is not mirrored back to the chat. A task
+   * has no terminal yet: it matches any. Matched on the text (whitespace
+   * folded) within 30 min, or on the terminal alone within 10 s; each entry
+   * matches once.
+   */
+  const typed: Array<{ readonly terminal: string | undefined; readonly text: string; readonly at: number }> = []
+  const fold = (text: string) => text.replace(/\s+/g, " ").trim()
+  const typedByUs = (terminal: string | undefined, text: string) => {
+    typed.push({ terminal, text: fold(text), at: Date.now() })
+    if (typed.length > 200) typed.shift()
+  }
+  const isOurPrompt = (terminal: string, text: string) => {
+    const now = Date.now()
+    while (typed.length > 0 && now - typed[0]!.at > 30 * 60_000) typed.shift()
+    const folded = fold(text)
+    let index = typed.findIndex((entry) => (entry.terminal === undefined || entry.terminal === terminal) && entry.text === folded)
+    if (index < 0) index = typed.findIndex((entry) => entry.terminal === terminal && now - entry.at < 10_000)
+    if (index < 0) return false
+    typed.splice(index, 1)
+    return true
+  }
+  /** The app, with every first task remembered as typed by us. */
+  const app: HerdrApp = {
+    closeTab: (id) => options.app.closeTab(id),
+    closeSpace: (id) => options.app.closeSpace(id),
+    newTab: (args) =>
+      Effect.suspend(() => {
+        if (args.task !== undefined) typedByUs(undefined, args.task)
+        return options.app.newTab(args)
+      }),
+    newSpace: (args) =>
+      Effect.suspend(() => {
+        if (args.task !== undefined) typedByUs(undefined, args.task)
+        return options.app.newSpace(args)
+      })
+  }
   const adapters = new Map<string, Capabilities>()
   const terminals = new Map<string, Terminal>()
   let spaces: ReadonlyArray<Spaces.Space> = []
@@ -500,7 +547,8 @@ export const run = Effect.fnUntraced(function*(options: {
     address: string,
     text: string,
     actions?: ReadonlyArray<Action>,
-    files: ReadonlyArray<OutgoingFile> = []
+    files: ReadonlyArray<OutgoingFile> = [],
+    silent = false
   ) =>
     Effect.gen(function*() {
       const posted: Array<Posted> = []
@@ -523,7 +571,8 @@ export const run = Effect.fnUntraced(function*(options: {
             place,
             text: part,
             ...(withActions ? { actions } : {}),
-            ...(withFiles && last ? { files } : {})
+            ...(withFiles && last ? { files } : {}),
+            ...(silent ? { silent: true } : {})
           }).pipe(
             Effect.tap(({ message }) =>
               Effect.sync(() => {
@@ -748,7 +797,10 @@ export const run = Effect.fnUntraced(function*(options: {
   const answerInWords = (form: Form, text: string) =>
     Effect.gen(function*() {
       const question = form.questions[form.step]!
-      const send = core.call("terminal.send", { terminal: form.address, text, force: true }).pipe(Effect.asVoid)
+      const send = Effect.suspend(() => {
+        typedByUs(form.address, text)
+        return core.call("terminal.send", { terminal: form.address, text, force: true })
+      }).pipe(Effect.asVoid)
       if (Questions.takesWords(question)) return yield* advance(form, text, [[Questions.ownWordsKey(question)]], send)
       yield* closeForm(form, "closed; your message went to the agent")
       yield* formKeys(form.address, [["esc"]], send)
@@ -870,6 +922,7 @@ export const run = Effect.fnUntraced(function*(options: {
       const files = yield* Effect.forEach(params.attachments, (a) => putAttachment(terminal, a))
       const text = [message.trim(), ...files.map((f) => `[file: ${f}]`)].filter((p) => p !== "").join("\n")
       if (text === "") return
+      typedByUs(terminal, text)
       yield* core.call("terminal.send", { terminal, text })
       const ack = setting("ack")
       if (ack === "none") return
@@ -986,7 +1039,7 @@ export const run = Effect.fnUntraced(function*(options: {
       const agent = agents[agentName]
       const task = takeFirstMessages(adapter, thread)
       if (space === undefined || agent === undefined) return
-      const created = yield* options.app.newTab({
+      const created = yield* app.newTab({
         space: space.id,
         name: tabName,
         folder: space.folder,
@@ -1169,7 +1222,7 @@ export const run = Effect.fnUntraced(function*(options: {
       const folder = params.folder === undefined ? yield* defaultFolder(params.name, spacesRoot()) : expandHome(params.folder)
       const tabName = params.tab ?? params.agent
       const task = agent === undefined ? undefined : params.task
-      const created = yield* options.app.newSpace({
+      const created = yield* app.newSpace({
         name: params.name,
         folder,
         ...(tabName === undefined ? {} : { tab: tabName }),
@@ -1399,7 +1452,7 @@ export const run = Effect.fnUntraced(function*(options: {
       pendingTasks.delete(Number(match[1]))
       const agent = agents[pending.agent]!
       const name = slug(pending.task)
-      const started = yield* options.app.newTab({
+      const started = yield* app.newTab({
         space: space.id,
         name,
         folder: space.folder,
@@ -1471,14 +1524,15 @@ export const run = Effect.fnUntraced(function*(options: {
       const screen = yield* readScreen(found.address).pipe(Effect.option)
       const current = screen._tag === "None" ? undefined : Modes.parse(screen.value)
       if (current === undefined) return { text: Modes.describe({ _tag: "unreadable" }, "manual") }
-      const label = paneLabel(found.address)
+      // The pane's name only in a split tab (the adapter labels a tab's own posts).
+      const say = (text: string) => speaker(found.address, text)
       if (target === undefined) {
-        return { text: `**${label}** is in **${Modes.label[current]}** mode. Switch to:`, actions: modeButtons(found.address, current) }
+        return { text: say(`Claude is in **${Modes.label[current]}** mode. Switch to:`), actions: modeButtons(found.address, current) }
       }
-      if (target === current) return { text: Modes.describe({ _tag: "already", mode: current }, target) }
+      if (target === current) return { text: say(Modes.describe({ _tag: "already", mode: current }, target)) }
       yield* switchMode(found.address, target, (text) =>
-        chat.call(adapter, "message.post", { place: params.place, text: `**${label}** · ${text}` }).pipe(Effect.ignore))
-      return { text: `⏳ Switching **${label}** from ${Modes.label[current]} to ${Modes.label[target]}…` }
+        chat.call(adapter, "message.post", { place: params.place, text: say(text) }).pipe(Effect.ignore))
+      return { text: say(`⏳ Switching from ${Modes.label[current]} to ${Modes.label[target]}…`) }
     })
 
   const answerMode = (adapter: string, params: Params<AdapterToBridge["action.pressed"]>) =>
@@ -1494,9 +1548,8 @@ export const run = Effect.fnUntraced(function*(options: {
       if (target === undefined) return
       if (terminals.get(address)?.state !== "live") return yield* edit("That tab is gone.")
       if (switching.has(address)) return
-      const label = paneLabel(address)
-      yield* edit(`⏳ **${label}**: switching to ${Modes.label[target]}…`)
-      yield* switchMode(address, target, (text) => edit(`**${label}** · ${text}`))
+      yield* edit(speaker(address, `⏳ Switching to ${Modes.label[target]}…`))
+      yield* switchMode(address, target, (text) => edit(speaker(address, text)))
     })
 
   // Settings: what /settings shows and changes (applied at once, kept in settings.json).
@@ -1565,7 +1618,7 @@ export const run = Effect.fnUntraced(function*(options: {
           const chosen = given === "" ? yield* defaultFolder(name, spacesRoot()).pipe(Effect.result) : undefined
           if (chosen?._tag === "Failure") return `⚠️ ${chosen.failure.message}`
           const folder = chosen?._tag === "Success" ? chosen.success : expandHome(given)
-          const result = yield* options.app.newSpace({
+          const result = yield* app.newSpace({
             name,
             folder,
             ...(agent === undefined ? {} : { tab: agentName!, argv: agentArgv(agent) }),
@@ -1693,6 +1746,7 @@ export const run = Effect.fnUntraced(function*(options: {
               : Effect.void
           )
         ), { discard: true })
+      yield* Effect.logInfo(`deleted the progress message of ${address} (${entry.posted.map((post) => post.message).join(", ")}) after ${took}`)
     })
 
   /** A status that ends the turn, except for an "on it…" whose turn has not begun (the status is the last turn's). */
@@ -1714,7 +1768,9 @@ export const run = Effect.fnUntraced(function*(options: {
           const shown = text === "" ? `📎 ${files.map((file) => file.name).join(", ")}` : text
           // The progress message goes first, so the reply is the newest message.
           yield* finishProgress(message.terminal, "done")
-          return yield* postToTab(message.terminal, speaker(message.terminal, shown), undefined, files)
+          const posted = yield* postToTab(message.terminal, speaker(message.terminal, shown), undefined, files)
+          if (posted.length > 0) yield* Effect.logInfo(`posted the reply of ${message.terminal} (${posted.map((post) => post.message).join(", ")})`)
+          return posted
         })
       case "StopFailure":
         lastReply.set(message.terminal, Date.now())
@@ -1724,6 +1780,19 @@ export const run = Effect.fnUntraced(function*(options: {
         )))
       case "Notification":
         return Effect.void // permission prompts: next step
+      case "UserPromptSubmit":
+        // A prompt submitted in the tab: typed at the computer, unless the bridge typed it.
+        return Effect.suspend(() => {
+          const text = message.text ?? ""
+          if (text.trim() === "" || isOurPrompt(message.terminal, text) || setting("mirror") === "off") return Effect.void
+          return postToTab(message.terminal, speaker(message.terminal, deskPrompt(text)), undefined, [], true).pipe(
+            Effect.flatMap((posted) =>
+              posted.length === 0
+                ? Effect.void
+                : Effect.logInfo(`showed a prompt typed in ${message.terminal} (${posted.map((post) => post.message).join(", ")})`)
+            )
+          )
+        })
       case "PreToolUse":
         return Effect.gen(function*() {
           if (message.text !== undefined) yield* addNote(message.terminal, message.text)

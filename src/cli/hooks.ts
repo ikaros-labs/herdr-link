@@ -8,7 +8,9 @@ import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { hookFile } from "./paths.ts"
 
+/** Grok's events; Claude Code also gets UserPromptSubmit (prompts typed at the computer, mirrored to the chat). */
 const events = ["Stop", "StopFailure", "Notification", "PreToolUse"] as const
+const claudeEvents = [...events, "UserPromptSubmit"] as const
 /** Ours, including the name it had before the project was renamed. */
 const markers = ["herdr-link-hook.mjs", "herdr-bridge-hook.mjs"]
 const claudeSettings = join(homedir(), ".claude", "settings.json")
@@ -37,7 +39,7 @@ export const install = (remove = false): Array<string> => {
     const backup = `${claudeSettings}.before-herdr-link`
     if (!existsSync(backup)) copyFileSync(claudeSettings, backup)
     settings.hooks ??= {}
-    for (const event of events) {
+    for (const event of claudeEvents) {
       const groups: Array<unknown> = withoutOurs(settings.hooks[event])
       if (!remove) groups.push(entry())
       if (groups.length === 0) delete settings.hooks[event]
@@ -63,11 +65,11 @@ export const status = () => {
   const claude = existsSync(claudeSettings)
     ? (() => {
       const settings = JSON.parse(readFileSync(claudeSettings, "utf8"))
-      const commands = events.flatMap((event) =>
+      const commands = claudeEvents.flatMap((event) =>
         ((settings.hooks?.[event] ?? []) as ReadonlyArray<Group>).flatMap((g) => g.hooks ?? []).filter(isOurs)
       ).map((hook) => String(hook.command))
       if (commands.length === 0) return "missing"
-      const everyEvent = events.every((event) =>
+      const everyEvent = claudeEvents.every((event) =>
         ((settings.hooks?.[event] ?? []) as ReadonlyArray<Group>).some((g) => (g.hooks ?? []).some(isOurs))
       )
       return everyEvent && commands.every((c) => c.includes(hookFile)) ? "ok" : "stale"

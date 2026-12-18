@@ -105,6 +105,7 @@ an error.
 | `thread.delete` | `thread` | `{}` | Delete a thread you made, with its history. |
 | `message.post` | `place`, `text`, `files?`, `actions?`, `replyTo?`, `silent?` | `message` | Post. `text` is short Markdown (bold, italics, code, code blocks, links): convert or strip it. `files` are local paths. `actions` are buttons. `silent: true`: the owner is at the computer, deliver without a push if your platform can (else post normally). |
 | `message.edit` | `place`, `message`, `text?`, `actions?` | `{}` | Replace the text and/or the buttons; `actions: []` removes them. |
+| `message.delete` | `place`, `message` | `{}` | Delete a message you posted (a turn's progress message, once the reply comes). `-32004` NotFound if it is gone. If your platform can't, answer `-32601` (method not found): the bridge then edits it to a one-line summary. |
 | `react` | `place`, `message`, `emoji` | `{}` | Add the bot's reaction. |
 | `ask` | `place`, `text`, `choices`, `silent?` | `message` | Post a question and **return at once**. Report the answer later as `action.pressed` with the choice's id, whether the owner pressed a button or reacted with the choice's emoji. |
 
@@ -134,8 +135,10 @@ Report only what **the owner** did. Notifications are handled in order.
 | `thread.created` | notification | `room?`, `thread`, `name`, `agent?`, `task?` |
 | `thread.deleted` | notification | `thread` |
 | `room.deleted` | notification | `room` |
-| `command.invoked` | **request** | `place`, `command`, `args` → result `{"text": "…"}`: show it as the reply |
+| `command.invoked` | **request** | `place`, `command`, `args` → result `{"text": "…", "actions?": […]}`: show it as the reply, with `actions` as buttons (a press comes back as `action.pressed`) |
 | `space.create` | **request** | `name`, `folder`, `agent?`, `tab?`, `task?` → result `{"room?", "thread?"}` |
+| `settings.get` | **request** | none → result `{"settings": [Setting…]}` |
+| `settings.set` | **request** | `key`, `value?` (none: back to the config's) → result `{"settings": [Setting…]}`, or `-32602` with the reason |
 
 - `attachments` are `{"name", "url", "size?", "contentType?"}`; the bridge
   downloads `url` and puts the file beside the agent.
@@ -158,6 +161,11 @@ Report only what **the owner** did. Notifications are handled in order.
   `room.ensure` / `thread.ensure`, so expect those calls before the result.
   Errors: `-32602` for an unknown agent, `-32603` when herdr refuses (the
   Herdr app must be running).
+- `settings.get` / `settings.set` let you draw a settings screen for the
+  machine's [settings](configuration.md#settings): each `Setting` is `{"key",
+  "label", "value", "source": "here" | "config" | "default", "choices":
+  [{"value", "label"}], "typed?"}` (`typed`: a typed value is taken too, and
+  this is the question to ask). A change applies at once.
 - Acknowledge button presses on your platform yourself (Discord, for example,
   wants an answer within 3 seconds); the bridge does not wait for that.
 - Platforms with short reply deadlines for commands: defer, then send the

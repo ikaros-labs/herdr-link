@@ -1658,16 +1658,16 @@ describe("/mode", () => {
       const fake = claude(["bypass permissions", "auto mode", "manual", "accept edits"])
       const env = yield* begin(fake)
       const shown = yield* env.command()
-      assert.strictEqual(shown.text, "**✳️ claude** is in **bypass permissions** mode. Switch to:")
+      assert.strictEqual(shown.text, "Claude is in **bypass permissions** mode. Switch to:")
       assert.deepStrictEqual(shown.actions!.map((a: any) => a.label), ["✅ Bypass", "Accept edits", "Manual", "Plan", "Cancel"])
       assert.deepStrictEqual(shown.actions!.map((a: any) => a.id), ["mode:t1:bypassPermissions", "mode:t1:acceptEdits", "mode:t1:manual", "mode:t1:plan", "mode:t1:cancel"])
 
       yield* env.press("mode:t1:manual")
       const switching = yield* env.take
-      assert.deepStrictEqual([switching.method, switching.params.text, switching.params.actions], ["message.edit", "⏳ **✳️ claude**: switching to manual…", []])
+      assert.deepStrictEqual([switching.method, switching.params.text, switching.params.actions], ["message.edit", "⏳ Switching to manual…", []])
       yield* TestClock.adjust("5 seconds")
       const done = yield* env.take
-      assert.deepStrictEqual([done.method, done.params.message, done.params.text], ["message.edit", "r1", "**✳️ claude** · ✅ Now in **manual** mode."])
+      assert.deepStrictEqual([done.method, done.params.message, done.params.text], ["message.edit", "r1", "✅ Now in **manual** mode."])
       assert.deepStrictEqual(yield* env.keys, ["shift+tab", "shift+tab"]) // bypass → auto → manual: one key each
       assert.strictEqual(fake.now(), "manual")
     }))
@@ -1709,11 +1709,70 @@ describe("/mode", () => {
     Effect.gen(function*() {
       const fake = claude(["bypass permissions", "auto mode", "manual", "accept edits"])
       const env = yield* begin(fake)
-      assert.strictEqual((yield* env.command({ mode: "edits" })).text, "⏳ Switching **✳️ claude** from bypass permissions to accept edits…")
+      assert.strictEqual((yield* env.command({ mode: "edits" })).text, "⏳ Switching from bypass permissions to accept edits…")
       yield* TestClock.adjust("10 seconds")
       const posted = yield* env.take
-      assert.deepStrictEqual([posted.method, posted.params.text], ["message.post", "**✳️ claude** · ✅ Now in **accept edits** mode."])
+      assert.deepStrictEqual([posted.method, posted.params.text], ["message.post", "✅ Now in **accept edits** mode."])
       assert.strictEqual(fake.now(), "accept edits")
       assert.strictEqual((yield* env.command({ mode: "edits" })).text, "Already in **accept edits** mode.")
     }))
+})
+
+describe("prompts typed at the computer (UserPromptSubmit)", () => {
+  const begin = (extra: Parameters<typeof setupWith>[0] = {}) =>
+    Effect.gen(function*() {
+      const env = yield* setupWith(extra)
+      yield* Queue.offer(env.coreEvents, { _tag: "snapshot", seq: 1, terminals: [terminal("t1", { template: "claude", status: { state: "done" } })] })
+      yield* Queue.offer(env.chatEvents, { _tag: "adapter.connected", adapter: "discord", info: { name: "d", version: "0" }, capabilities })
+      yield* Effect.all([env.take, env.take, env.take])
+      const prompt = (text: string) => Queue.offer(env.hooks, { terminal: "t1", event: "UserPromptSubmit", text })
+      const say = (text: string) =>
+        Queue.offer(env.chatEvents, {
+          _tag: "message.received",
+          adapter: "discord",
+          params: { place: { kind: "thread", thread: ThreadId.make("thread-✳️main") }, message: MessageId.make("m9"), text, attachments: [] }
+        })
+      return { ...env, prompt, say }
+    })
+
+  it.effect("a desk prompt is posted in the tab's thread, quoted and silent", () =>
+    Effect.gen(function*() {
+      const env = yield* begin()
+      yield* env.prompt("fix the login\nthen run the tests")
+      const posted = yield* env.take
+      assert.deepStrictEqual([posted.method, posted.params.place, posted.params.text, posted.params.silent], [
+        "message.post",
+        { kind: "thread", thread: "thread-✳️main" },
+        "**🖥 you** ·\n> fix the login\n> then run the tests",
+        true
+      ])
+    }))
+
+  it.effect("what the bridge typed itself is not echoed back, once", () =>
+    Effect.gen(function*() {
+      const env = yield* begin()
+      yield* env.say("run   the tests")
+      yield* Queue.take(env.coreCalls) // terminal.send
+      yield* env.take // 👀
+      yield* env.prompt("run the tests") // whitespace folded
+      yield* Effect.yieldNow
+      assert.strictEqual(yield* Queue.size(env.calls), 0)
+      // Once only: the same text typed again at the desk is the owner's.
+      yield* env.prompt("run the tests")
+      assert.strictEqual((yield* env.take).params.text, "**🖥 you** ·\n> run the tests")
+    }))
+
+  it.effect("mirror = off posts nothing", () =>
+    Effect.gen(function*() {
+      const env = yield* begin({ settings: { ack: "reaction", mirror: "off" } })
+      yield* env.prompt("hello")
+      yield* Effect.yieldNow
+      assert.strictEqual(yield* Queue.size(env.calls), 0)
+    }))
+
+  it("deskPrompt quotes every line and cuts at ~3500 characters", () => {
+    assert.strictEqual(Bridge.deskPrompt("a\n\nb"), "**🖥 you** ·\n> a\n>\n> b")
+    const long = Bridge.deskPrompt("x".repeat(5000))
+    assert.strictEqual(long, `**🖥 you** ·\n> ${"x".repeat(3500)}…`)
+  })
 })

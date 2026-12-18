@@ -72,6 +72,11 @@ describe("herdr-link hooks", () => {
     assert.strictEqual(stop.length, 2)
     assert.strictEqual(stop[0], "other")
     assert.include(stop[1], "herdr-link-hook.mjs")
+    // Claude Code also gets UserPromptSubmit (desk prompts mirrored), once; Grok doesn't.
+    const prompt = settings.hooks.UserPromptSubmit.flatMap((g: any) => g.hooks.map((h: any) => h.command))
+    assert.strictEqual(prompt.length, 1)
+    assert.include(prompt[0], "herdr-link-hook.mjs")
+    assert.notInclude(readFileSync(join(home, ".grok", "hooks", "herdr-link.json"), "utf8"), "UserPromptSubmit")
     assert.strictEqual(settings.model, "x")
     assert.include(readFileSync(join(home, ".grok", "hooks", "herdr-link.json"), "utf8"), "herdr-link-hook.mjs")
     assert.throws(() => statSync(join(home, ".grok", "hooks", "herdr-bridge.json")))
