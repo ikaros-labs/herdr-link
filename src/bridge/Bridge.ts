@@ -30,6 +30,7 @@
  * state needs no locks.
  */
 import { Clock, Deferred, Duration, Effect, Queue, Stream } from "effect"
+import { mkdirSync, statSync } from "node:fs"
 import { stat } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, isAbsolute, join } from "node:path"
@@ -43,6 +44,7 @@ import * as Spaces from "../core/Spaces.ts"
 import type { Action, Capabilities, OutgoingFile, Place } from "../protocol/Chat.ts"
 import { ActionId, MessageId, RoomId, ThreadId } from "../protocol/Chat.ts"
 import { ErrorCode } from "../protocol/JsonRpc.ts"
+import { folderName } from "../protocol/Names.ts"
 import type { AdapterToBridge, Params, Result } from "../protocol/Methods.ts"
 import { RpcError } from "../protocol/Peer.ts"
 import type { HookMessage, Question } from "./Hooks.ts"
@@ -122,6 +124,26 @@ const outgoingFiles = (paths: ReadonlyArray<string>) =>
       else problems.push(`📎 ${given}: ${problem}`)
     }
     return { files, problems }
+  })
+
+/** `~` at the start of a folder is the home folder. */
+const expandHome = (folder: string) => folder.trim().replace(/^~(?=\/|$)/, process.env.HOME ?? "~")
+
+/**
+ * A new space's folder when none is given: `~/<name>`, used if it exists and
+ * made if not. The name is sanitized (`folderName`): one plain folder right
+ * in home, never home itself, never hidden.
+ */
+export const defaultFolder = (name: string, home = process.env.HOME ?? homedir()) =>
+  Effect.try({
+    try: () => {
+      const folder = join(home, folderName(name) || "space")
+      const found = statSync(folder, { throwIfNoEntry: false })
+      if (found !== undefined && !found.isDirectory()) throw new Error(`~/${basename(folder)} exists and is not a folder`)
+      if (found === undefined) mkdirSync(folder)
+      return folder
+    },
+    catch: (error) => new RpcError({ code: ErrorCode.InvalidParams, message: error instanceof Error ? error.message : String(error) })
   })
 
 type Agents = Readonly<Record<string, Agent>>
@@ -244,6 +266,7 @@ export const run = Effect.fnUntraced(function*(options: {
       if (capabilities === undefined) return
       // Without rooms, every tab is a top-level thread named after its space too.
       const withRooms = capabilities.rooms
+      const archives = withRooms && capabilities.archive !== false
       const s = yield* loadStore
       const before = s.state()
       const mine = before.adapters[adapter] ?? Store.emptyAdapter
@@ -280,7 +303,7 @@ export const run = Effect.fnUntraced(function*(options: {
         for (const [tabId, entry] of Object.entries(threads)) {
           if (liveTabs.has(tabId)) continue
           delete threads[tabId]
-          if (!withRooms) {
+          if (!archives) {
             // Nowhere to archive it: the thread goes now.
             yield* chat.call(adapter, "thread.delete", { thread: ThreadId.make(entry.thread) }).pipe(Effect.ignore)
             yield* Effect.logInfo(`deleted the thread of closed tab ${tabId}`)
@@ -302,8 +325,20 @@ export const run = Effect.fnUntraced(function*(options: {
         const liveSpaces = new Set(spaces.map((space) => space.id))
         for (const [spaceId, room] of Object.entries(rooms)) {
           if (liveSpaces.has(spaceId)) continue
+          // Gone already (NotFound) counts as deleted; any other failure keeps the room
+          // for the next sync to try again, so a hiccup never leaves it behind.
+          const deleted = yield* chat.call(adapter, "room.delete", { room: RoomId.make(room) }).pipe(
+            Effect.as(true),
+            Effect.catch((error) =>
+              error._tag === "RpcError" && error.code === ErrorCode.NotFound
+                ? Effect.succeed(true)
+                : Effect.logWarning(`cannot delete the room of closed space ${spaceId} (${error.message}); the next sync retries`).pipe(
+                  Effect.as(false)
+                )
+            )
+          )
+          if (!deleted) continue
           delete rooms[spaceId]
-          yield* chat.call(adapter, "room.delete", { room: RoomId.make(room) }).pipe(Effect.ignore)
           yield* Effect.logInfo(`deleted the room of closed space ${spaceId}`)
         }
       }
@@ -1071,7 +1106,7 @@ export const run = Effect.fnUntraced(function*(options: {
           message: `no agent named ${params.agent}; the agents are ${Object.keys(agents).join(", ")}`
         })
       }
-      const folder = params.folder.trim().replace(/^~(?=\/|$)/, process.env.HOME ?? "~")
+      const folder = params.folder === undefined ? yield* defaultFolder(params.name) : expandHome(params.folder)
       const tabName = params.tab ?? params.agent
       const task = agent === undefined ? undefined : params.task
       const created = yield* options.app.newSpace({
@@ -1335,11 +1370,20 @@ export const run = Effect.fnUntraced(function*(options: {
           return truncate(statusLines(), max)
         case "space new": {
           const name = String(params.args.name ?? "").trim()
-          const folder = String(params.args.folder ?? "").trim().replace(/^~(?=\/|$)/, process.env.HOME ?? "~")
-          const agentName = typeof params.args.agent === "string" ? params.args.agent : undefined
+          let given = String(params.args.folder ?? "").trim()
+          let agentName = typeof params.args.agent === "string" ? params.args.agent : undefined
+          let task = typeof params.args.task === "string" && params.args.task !== "" ? params.args.task : undefined
+          // Typed positionally (`/space new api claude fix it`), a word that is no path is not the folder.
+          if (given !== "" && !/^[~/.]/.test(given)) {
+            if (agentName === undefined && agents[given] !== undefined) agentName = given
+            else task = task === undefined ? given : `${given} ${task}`
+            given = ""
+          }
           const agent = agentName === undefined ? undefined : agents[agentName]
-          const task = typeof params.args.task === "string" && params.args.task !== "" ? params.args.task : undefined
-          if (name === "" || folder === "") return "Give a name and a folder."
+          if (name === "") return "Give a name."
+          const chosen = given === "" ? yield* defaultFolder(name).pipe(Effect.result) : undefined
+          if (chosen?._tag === "Failure") return `⚠️ ${chosen.failure.message}`
+          const folder = chosen?._tag === "Success" ? chosen.success : expandHome(given)
           const result = yield* options.app.newSpace({
             name,
             folder,
@@ -1348,7 +1392,7 @@ export const run = Effect.fnUntraced(function*(options: {
           }).pipe(Effect.result)
           return result._tag === "Failure"
             ? `⚠️ ${result.failure.message}`
-            : `Space **${name}** is being made in ${folder}; its category appears in a moment.`
+            : `Space **${name}** is being made in ${folder}; its room appears in a moment.`
         }
         default:
           return `Unknown command ${params.command}.`

@@ -4,6 +4,20 @@
  */
 import { Effect, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { accessSync, constants } from "node:fs"
+import { delimiter, join } from "node:path"
+
+/** Whether the `herdr-app` CLI is on PATH. */
+export const onPath = (path = process.env.PATH ?? "") =>
+  path.split(delimiter).some((dir) => {
+    if (dir === "") return false
+    try {
+      accessSync(join(dir, "herdr-app"), constants.X_OK)
+      return true
+    } catch {
+      return false
+    }
+  })
 
 /** `herdr-app do <command> <json>`: exit 0 on success, `{"error": ...}` and exit 1 otherwise. */
 export const run = Effect.fnUntraced(function*(command: string, args: Record<string, unknown>) {

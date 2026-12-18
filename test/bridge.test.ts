@@ -11,8 +11,9 @@ import type { CoreEvent } from "../src/core/Events.ts"
 import { CoreError, type HerdrCore } from "../src/core/HerdrCore.ts"
 import type { Terminal } from "../src/core/Methods.ts"
 import { ActionId, MessageId, RoomId, ThreadId } from "../src/protocol/Chat.ts"
+import { RpcError } from "../src/protocol/Peer.ts"
 import { createServer } from "node:http"
-import { mkdtempSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -64,8 +65,11 @@ const setupWith = (
     readonly withoutDashboard?: ReadonlyArray<string>
     readonly machine?: string
     readonly atDesk?: () => boolean
+    /** The first `room.delete` calls fail (the network). */
+    readonly roomDeleteFailures?: number
   } = {}
 ) => Effect.gen(function*() {
+  let roomDeleteFailures = extra.roomDeleteFailures ?? 0
   const docs = new Map<string, { value: unknown; version: number }>([["herdr-app", { value: layout, version: 1 }]])
   const coreEvents = yield* Queue.unbounded<CoreEvent>()
   const chatEvents = yield* Queue.unbounded<ChatEvent>()
@@ -103,13 +107,20 @@ const setupWith = (
     connected: Effect.succeed([]),
     states: Effect.succeed([]),
     call: (_adapter: string, method: string, params: any) =>
-      Queue.offer(calls, { method, params }).pipe(Effect.as(
+      Queue.offer(calls, { method, params }).pipe(
+        Effect.andThen(
+          method === "room.delete" && roomDeleteFailures-- > 0
+            ? Effect.fail(new RpcError({ code: -32603, message: "network: ECONNRESET" }))
+            : Effect.void
+        ),
+        Effect.as(
         method === "room.ensure"
           ? { room: params.room ?? RoomId.make(`room-${params.name}`), created: params.room === undefined }
           : method === "thread.ensure"
           ? { thread: params.thread ?? ThreadId.make(`thread-${params.name}`), created: params.thread === undefined }
           : { message: "m1" }
-      )),
+        )
+      ),
     notify: (_adapter: string, method: string, params: any) => Queue.offer(calls, { method, params }).pipe(Effect.asVoid),
     events: Stream.fromQueue(chatEvents)
   } as unknown as Chat["Service"]
@@ -121,7 +132,7 @@ const setupWith = (
     core,
     agents,
     hooks: Stream.fromQueue(hooks),
-    ...extra,
+    ...(({ roomDeleteFailures: _, ...rest }) => rest)(extra),
     app: {
       closeTab: (id) => Queue.offer(closedTabs, id).pipe(Effect.asVoid),
       newTab: (tab) =>
@@ -634,6 +645,34 @@ describe("closed tabs and deleted threads", () => {
       return calls
     })
 
+  it.effect("keeps a closed space's room when deleting it fails, and the next sync deletes it", () =>
+    Effect.gen(function*() {
+      const env = yield* setupWith({ roomDeleteFailures: 1 })
+      env.docs.set("herdr-app", { value: twoSpaces, version: 1 })
+      yield* Queue.offer(env.coreEvents, { _tag: "snapshot", seq: 1, terminals: [terminal("t1", { template: "claude" })] })
+      yield* Queue.offer(env.chatEvents, { _tag: "adapter.connected", adapter: "discord", info: { name: "d", version: "0" }, capabilities })
+      yield* Effect.all(Array.from({ length: 5 }, () => env.take)) // 2 rooms, 3 threads
+      yield* Effect.yieldNow
+      const rooms = () => Object.keys((env.docs.get(Store.docName)?.value as Store.State).adapters.discord!.rooms).sort()
+      assert.deepStrictEqual(rooms(), ["sp1", "sp2"])
+      // sp2 closes; its room.delete fails: the room stays in the store.
+      const roomDelete = Effect.gen(function*() {
+        while (true) {
+          const call = yield* env.take
+          if (call.method === "room.delete") return call.params.room
+        }
+      })
+      yield* relayout(env, { spaces: [layout.spaces[0]!] }, 2)
+      assert.strictEqual(yield* roomDelete, "room-web")
+      yield* drain(env)
+      assert.deepStrictEqual(rooms(), ["sp1", "sp2"])
+      // The next sync tries again, and then it is gone.
+      yield* relayout(env, { spaces: [layout.spaces[0]!] }, 3)
+      assert.strictEqual(yield* roomDelete, "room-web")
+      yield* drain(env)
+      assert.deepStrictEqual(rooms(), ["sp1"])
+    }))
+
   it.effect("archives the threads of closed tabs, deletes the room of a closed space, and sweeps after a week", () =>
     Effect.gen(function*() {
       const env = yield* start
@@ -672,6 +711,24 @@ describe("closed tabs and deleted threads", () => {
       assert.deepStrictEqual(calls, [])
       const saved = (env.docs.get(Store.docName)?.value as Store.State).adapters.discord!
       assert.deepStrictEqual(Object.keys(saved.threads).sort(), ["tb1", "tb2", "tb3"])
+    }))
+
+  it.effect("deletes a closed tab's thread at once for an adapter without an archive", () =>
+    Effect.gen(function*() {
+      const env = yield* setup
+      env.docs.set("herdr-app", { value: twoSpaces, version: 1 })
+      yield* Queue.offer(env.coreEvents, { _tag: "snapshot", seq: 1, terminals: [terminal("t1", { template: "claude" })] })
+      yield* Queue.offer(env.chatEvents, {
+        _tag: "adapter.connected",
+        adapter: "discord",
+        info: { name: "d", version: "0" },
+        capabilities: { ...capabilities, archive: false }
+      })
+      yield* Effect.all(Array.from({ length: 5 }, () => env.take))
+      yield* relayout(env, { spaces: [{ ...layout.spaces[0]!, tabs: [layout.spaces[0]!.tabs[0]!] }, twoSpaces.spaces[1]!] }, 2)
+      yield* Effect.all(Array.from({ length: 4 }, () => env.take)) // the two rooms and tabs left
+      const calls = yield* drain(env)
+      assert.deepStrictEqual(calls.map((c) => [c.method, c.params]), [["thread.delete", { thread: "thread-Shell Tab" }]])
     }))
 
   it.effect("closes the tab when the owner deletes its thread", () =>
@@ -808,6 +865,35 @@ describe("new tabs from the platform and commands", () => {
         method: "space.new",
         params: { name: "web", folder: `${process.env.HOME}/p/web`, tab: "claude", argv: ["claude"], task: "hi" }
       })
+   
+
+      // No folder: ~/<name>, used if it exists, made if not; a word that is no path is the agent or the task.
+      const home = yield* Effect.sync(() => mkdtempSync(join(tmpdir(), "home-")))
+      const realHome = process.env.HOME
+      process.env.HOME = home
+      try {
+        yield* command("space new", { name: "zz-x", folder: "claude", task: "go" })
+        assert.deepStrictEqual((yield* Queue.take(env.appCalls)).params, {
+          name: "zz-x",
+          folder: join(home, "zz-x"),
+          tab: "claude",
+          argv: ["claude"],
+          task: "go"
+        })
+        assert.isTrue(statSync(join(home, "zz-x")).isDirectory())
+        // Sanitized: nothing hidden, nothing outside home, never home itself; a file is refused.
+        assert.strictEqual(yield* Bridge.defaultFolder(".hidden", home), join(home, "hidden"))
+        assert.strictEqual(yield* Bridge.defaultFolder("../../etc", home), join(home, "etc"))
+        assert.strictEqual(yield* Bridge.defaultFolder("..", home), join(home, "space"))
+        writeFileSync(join(home, "afile"), "")
+        assert.match((yield* Effect.flip(Bridge.defaultFolder("afile", home))).message, /exists and is not a folder/)
+        mkdirSync(join(home, "mine"))
+        yield* command("space new", { name: "mine", folder: "fix", task: "it" })
+        assert.deepStrictEqual((yield* Queue.take(env.appCalls)).params, { name: "mine", folder: join(home, "mine"), task: "fix it" })
+      } finally {
+        process.env.HOME = realHome
+        rmSync(home, { recursive: true, force: true })
+      }
     }))
 })
 

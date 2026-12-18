@@ -23,7 +23,8 @@ groups with topics/admin checks and user ids, prints the config section),
 `status [--json]` (reads `status.json`), `desk on | off`, `adapter <name>
 on | off` / `adapter <name> dashboard on | off` (one line of the TOML, then a
 service restart), `mod install | uninstall` (the herdr-app bar),
-`doctor [--fix] [--yes]` (every check knows its fix: hooks,
+`doctor [--fix] [--yes]` (shows the herdr-core socket it found, or where it
+looked; every check knows its fix: hooks,
 service, Message Content intent, `hc server start`, `init`; installing herdr
 through its official script `curl -fsSL https://releases.herdr.dev/core/install.sh | sh`
 (app: `.../app/install.sh`) only after asking), `run`, `service install | uninstall | status |
@@ -75,7 +76,10 @@ adapters. Each port is an Effect `Context.Service`; tests use fakes.
   connection reopened after a core restart; `events`: a snapshot, then decoded
   events, a fresh snapshot after a reconnect or `missed`), `Spaces.ts` (the
   `herdr-app` document), `HerdrApp.ts` (`herdr-app do tab.new / tab.close /
-  space.new`).
+  space.new`), `CoreLayout.ts` (the same without the app: edits the
+  `herdr-app` document with version retries, `terminal.run` with the
+  `herdr.space` / `herdr.tab` labels and no parent; config `layout = auto |
+  core | app`).
 - `src/bridge/`: `Bridge.ts` (the router, one loop over core events, chat
   events, hook messages and timers, so its state needs no locks), `Store.ts`
   (id mapping in the core doc `herdr-link`), `Hooks.ts` (the hook socket),
@@ -83,7 +87,8 @@ adapters. Each port is an Effect `Context.Service`; tests use fakes.
 - `src/adapters/discord/main.ts`: the Discord adapter, its own process.
 - `src/adapters/telegram/`: the Telegram adapter (`main.ts`: Bot API through
   `fetch` and long polling, no SDK; `Text.ts`: Markdown → Telegram HTML,
-  command arguments parsed from text, the `/` menu).
+  rich Markdown made safe and split (`richMarkdown`, `splitRich`), command
+  arguments parsed from text, the `/` menu).
 - `src/cli/`: the `herdr-link` command (`main.ts` dispatches; `init`,
   `doctor`, `service`, `hooks`, Discord REST for setup, local probes).
 - `docs/`: user docs (configuration, agents, writing an adapter,
@@ -115,7 +120,28 @@ adapters. Each port is an Effect `Context.Service`; tests use fakes.
   label, "ram / main"; a `labels` event that changes it resyncs), an unnamed
   tab by its place (1, 2…). Rooms and threads made by hand are never touched. An
   adapter without `rooms` gets top-level threads named `<space> / <tab>`, and
-  a closed tab's thread is deleted (no archive).
+  a closed tab's thread is deleted (no archive); so is one of an adapter with
+  `archive: false`.
+- **Telegram: a topic per space.** Rooms are forum topics; a tab is a thread
+  `<topic>:<key>` inside one (`Topics.ts`): its posts start with `**label** ·`,
+  the owner's message goes to the replied-to tab, else the one last replied
+  to, else the most recently active (`thread.status`). `/tab new|close`,
+  `/tabs`, `/exit` (closes the space: `room.deleted`, and the bridge's next
+  sync deletes the topic; confirm only with 2+ tabs) and `/help` (`Help.ts`:
+  menu and help from one list) are the adapter's own, never forwarded;
+  `/space` and `/tab` alone open a wizard (`Wizard.ts`: a pure state
+  machine; one message edited step by step, buttons `w:<id>:<action>` with
+  the state in memory, one per chat, 10 min; folders only inside `~`,
+  symlinks resolved, never `~` itself; New space: folder, then name
+  (default the folder's, `-2`… if taken), then made at once with no task
+  and a "💬 Open" URL button (`https://t.me/c/<group without -100>/<topic>`;
+  also under List and New tab), "🆕 New folder…" makes `~/<typed>`; in a space's topic `/space` offers
+  closing that space first, `/tab` the addressed tab); `/x@bot` is
+  normalised to `/x` before anything else (`withoutBotName`); buttons go one
+  per row, two only when both are short (`buttonRows`); an owner-made topic → `space.create` (its
+  `room.ensure` takes that topic); closing a space's topic asks first. A stored
+  thread that is a bare topic id (per-tab topics) is deleted and replaced on
+  the first sync.
 - **Owner → agent:** a message in a tab's thread → `terminal.send` to the tab's
   agent terminal (attachments via `terminal.put` first), then 👀. `blocked` /
   `finished` errors are answered in the thread.
@@ -261,9 +287,15 @@ rest goes to the adapter in `hello`. Agent keys verified live:
 
 ## herdr-core facts
 
-- JSON-RPC 2.0, one message per line; unix socket
-  `~/.local/state/herdr-core/default/default.sock` (also `$HC_TERMINAL_SOCKET`
-  inside herdr terminals). Full schema: `hc schema`. Handshake `hello` with
+- JSON-RPC 2.0, one message per line; unix socket found as `hc` 0.1.21 finds
+  it (`core/Socket.ts`): `$HC_TERMINAL_SOCKET` (set inside herdr terminals) or
+  `$HC_SOCKET`, else the first that exists of
+  `$XDG_RUNTIME_DIR/herdr-core/<HC_SESSION|default>.sock`,
+  `/run/user/<uid>/herdr-core/…` (hc's fallback without `XDG_RUNTIME_DIR`),
+  the path the core wrote into `<state>/herdr-core/<session>/core.lock` (any
+  platform; macOS's runtime folder is undocumented), then the old
+  `~/.local/state/herdr-core/default/default.sock`. `hc` with an `HC_SESSION`
+  that has no core starts one. Full schema: `hc schema`. Handshake `hello` with
   `generation: 1`.
 - After `events.subscribe` a plain connection carries **only** notifications,
   so subscriptions use their own connection. Notifications: `event`
@@ -319,9 +351,20 @@ topics every minute and reports `thread.deleted`; a closed topic
 (`forum_topic_closed`) is reported at once and then deleted. Sending to a
 deleted topic fails ("message thread not found"), never lands in General. In
 a topic, a message that replies to nothing has `reply_to_message` = the
-topic's creation message. HTML parse mode (`<b>`, `<pre><code
-class="language-x">`, `<blockquote>`); refused markup is resent plain. Text
-4096, callback data 64 bytes (longer action ids get short keys in memory),
+topic's creation message. A tab's posts (agent replies, progress) are rich
+messages (Bot API 10.1+, verified live 2026-12-18): `sendRichMessage` with
+`rich_message: {markdown}` (GFM: headings, tables ≤ 20 columns, task lists,
+footnotes, code with language, `<details>`, `==mark==`, math; limits 32768
+chars, 500 blocks counting list items and table rows, 16 levels), answered
+with `Message.rich_message.blocks` and no `text`; inline buttons work;
+`editMessageText` takes `rich_message` (and a plain `text` edit of a rich
+message works). Raw tags other than u, ins, sup, sub, tg-spoiler, details,
+summary, collage, slideshow are dropped silently, their text kept, so the
+adapter escapes them first. A refused rich message is resent as HTML with a
+WARN. The adapter advertises a large `maxText` and splits itself (rich on
+block boundaries, HTML at 4096). Everything else is HTML parse mode (`<b>`,
+`<pre><code class="language-x">`, `<blockquote>`); refused markup is resent
+plain. Text 4096, callback data 64 bytes (longer action ids get short keys in memory),
 rate limits ~20 messages a minute per group (429 `retry_after`: waited up to
 20 s). One `getUpdates` reader per token (409 otherwise). Private chats with
 the bot may have topics on (messages carry a thread id; replies to the chat

@@ -9,6 +9,7 @@
 | config | `~/.config/herdr-link/config.toml` (or `$HERDR_LINK_CONFIG`, or `herdr-link run <path>`) |
 | secrets | `~/.config/herdr-link/.env` (`KEY=value` lines, readable only by you) |
 | hook socket | `~/.local/state/herdr-link/hooks.sock` (or `$HERDR_LINK_SOCKET`) |
+| herdr-core socket | found as `hc` finds it: `$HC_TERMINAL_SOCKET` or `$HC_SOCKET` if set, else the first that exists of `$XDG_RUNTIME_DIR/herdr-core/default.sock`, `/run/user/<uid>/herdr-core/default.sock`, the path herdr-core wrote into `~/.local/state/herdr-core/default/core.lock`, and `~/.local/state/herdr-core/default/default.sock`. The bridge logs which one it uses; `herdr-link doctor` shows it, or where it looked |
 | logs | macOS: `~/Library/Logs/herdr-link.log`; Linux: `journalctl --user -u herdr-link` |
 | state | herdr-core's own document store (doc `herdr-link`): which room and thread belong to which space and tab |
 
@@ -19,6 +20,7 @@ the TOML.
 
 ```toml
 machine = "laptop"   # optional
+layout = "auto"      # optional
 
 [adapters.discord]
 command = ["herdr-link-discord"]
@@ -41,6 +43,22 @@ Only when herdr-link runs on several computers with the same chat server (each
 with its own bot): this computer's name, added to its room names
 (`api · laptop`) and to its archive. Spaces on another herdr machine
 (`hc machine add`) get that machine's name without it.
+
+### `layout`
+
+Who makes and closes spaces and tabs when you do it from chat:
+
+| value | |
+| --- | --- |
+| `auto` (default) | `app` when `herdr-app` is on PATH, else `core` |
+| `app` | the herdr-app window, through `herdr-app do …`; it must be running |
+| `core` | herdr-core alone, for a machine without the app (a server, a VM). herdr-link edits the layout the app keeps in the core document `herdr-app` (an app that runs elsewhere picks the change up) and starts the agent with `terminal.run`, without a parent, so it outlives herdr-link. |
+
+With `core`, an agent's program that is a bare name (`template = "claude"`)
+is looked up on PATH, then `~/.local/bin`, then in your login shell: herdr-core
+starts programs without your shell setup. Claude Code's "trust this folder?"
+is answered yes for folders under your home folder (never the home folder
+itself); elsewhere it waits for you in herdr.
 
 ### `[adapters.<name>]`
 
@@ -67,7 +85,7 @@ The Telegram adapter's settings (`herdr-link telegram` finds both; env
 | key | |
 | --- | --- |
 | `owner` | your Telegram user ID: the only person the bot listens to |
-| `group` | the ID of your group (`-100…`): a supergroup with **Topics** on, where every herdr tab becomes a topic `✳️space / tab` |
+| `group` | the ID of your group (`-100…`): a supergroup with **Topics** on, where every herdr space becomes a topic and its tabs talk inside it |
 
 ```toml
 [adapters.telegram]

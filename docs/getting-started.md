@@ -150,8 +150,8 @@ category, with a channel per tab. Then:
    commands only for yourself.
 3. On your phone, install the Discord app and sign in.
 
-**Telegram:** a topic per tab appears in your group; the commands are in the
-bot's `/` menu. Nothing else to set.
+**Telegram:** a topic per space appears in your group; the commands are in
+the bot's `/` menu. Nothing else to set.
 
 ## 5. Try it
 
@@ -164,15 +164,25 @@ bot's `/` menu. Nothing else to set.
 - **Send a screenshot:** it lands beside the agent, which gets its path.
 - **Start new work:** create a channel `✳️fix-login` in a space's category: a
   new tab opens with Claude. Without an emoji, the bot asks who works there.
-  On Telegram, create a topic `✳️api / fix-login` (or just `fix-login`, and
-  the bot asks which space); the message you create it with becomes the
-  agent's first task. Closing or deleting a topic closes its tab.
+  On Telegram a topic is a space: every message of a tab starts with its
+  name in bold. Reply to a tab's message to talk to that tab; a plain message
+  goes to the tab you last replied to, else the most recently active one.
+  `/tab new [name]` opens another Claude tab in the topic's space, `/tab
+  close` closes the one you last addressed (after a confirm), `/tabs` lists
+  them (`/tab` alone gives the same as buttons; `/space` alone in the DM or
+  General makes, closes or lists spaces with buttons and a folder picker),
+  `/exit` closes the whole space (asking first when it has several
+  tabs), `/help` shows all of this. A topic you create is a new space with a Claude tab, named after the
+  topic, in `~/<name>` (used if it exists, made if not); the
+  message you create it with is the agent's first task. Closing the topic
+  asks, then closes the space; deleting it closes the space.
 - **Use the control room:** DM the bot a task and pick a space; a new tab
   starts on it. The DM also holds a live dashboard of every agent
   (`dashboard = false` in the adapter's section turns it off; `/status` still
   answers).
-- **Commands:** `/status` anywhere, `/screen` in a tab's channel, `/space new`
-  for a new herdr space.
+- **Commands:** `/status` anywhere, `/screen` in a tab's channel, `/space new
+  name [folder] [agent] [task]` for a new herdr space (the folder defaults to
+  `~/<name>`, used if it exists, made if not).
 
 ## At the computer
 

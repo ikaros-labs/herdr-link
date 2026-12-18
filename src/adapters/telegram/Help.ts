@@ -1,0 +1,69 @@
+/**
+ * The Telegram adapter's commands, its `/` menu and `/help`, from one list:
+ * the bridge's commands (from `hello`) plus the adapter's own. A command's
+ * syntax in the help is its spec's usage, so menu and help cannot drift.
+ */
+import type { CommandSpec } from "../../protocol/Chat.ts"
+import { menu, usage } from "./Text.ts"
+
+/** The adapter's own commands, answered without the bridge and never forwarded to an agent. */
+export const ownSpecs: ReadonlyArray<CommandSpec> = [
+  {
+    name: "tab new",
+    description: "Open another Claude tab in this space",
+    options: [
+      { name: "name", description: "The tab's name", type: "string", required: false },
+      { name: "task", description: "Its first message", type: "string", required: false }
+    ]
+  },
+  { name: "tabs", description: "This space's tabs and what they are doing", options: [] },
+  { name: "tab close", description: "Close the tab you last addressed (asks first)", options: [] },
+  { name: "exit", description: "Close this space, its agents and the topic (asks first with 2+ tabs)", options: [] },
+  { name: "help", description: "What you can do here", options: [] }
+]
+
+/** Commands that act on the space whose topic they are sent in. */
+const inTopic = new Set(["tab new", "tabs", "tab close", "exit", "screen"])
+
+/** One concrete example for a command that takes arguments. */
+const examples: Readonly<Record<string, string>> = {
+  "space new": "/space new api ~/Projects/api claude fix the login",
+  "tab new": "/tab new review check the README"
+}
+
+export const allSpecs = (bridge: ReadonlyArray<CommandSpec>) => [...bridge, ...ownSpecs]
+
+/** Telegram's `/` menu. */
+export const menuOf = (bridge: ReadonlyArray<CommandSpec>) => menu(allSpecs(bridge))
+
+const line = (spec: CommandSpec) => {
+  const description = spec.description.charAt(0).toLowerCase() + spec.description.slice(1)
+  const example = examples[spec.name]
+  return `\`${usage(spec)}\` — ${description}${example === undefined ? "" : `, e.g. \`${example}\``}`
+}
+
+/**
+ * `/help`, as Markdown (the adapter sends it as Telegram HTML). In a space's
+ * topic the topic's commands come first; elsewhere making a space does.
+ */
+export const helpText = (bridge: ReadonlyArray<CommandSpec>, where: "topic" | "elsewhere") => {
+  const specs = allSpecs(bridge)
+  const order = [...inTopic]
+  const topic = specs.filter((spec) => inTopic.has(spec.name))
+    .sort((a, b) => order.indexOf(a.name) - order.indexOf(b.name))
+    .map(line)
+  const anywhere = specs.filter((spec) => !inTopic.has(spec.name)).map(line)
+  const spaces = [
+    "**Spaces**: just send /space for buttons: make one (folder, then name, then 💬 Open), close one, list them",
+    "• A new topic in the group = a new space with Claude, in `~/<name>` (made if missing)",
+    ...anywhere
+  ]
+  const tabs = [
+    where === "topic" ? "**This topic is a space**: /tab alone gives buttons" : "**Inside a space's topic**: /tab alone gives buttons",
+    ...topic,
+    "• A plain message → the tab you last replied to, else the most recently active one",
+    "• Swipe-reply to a tab's message → that tab",
+    "• Buttons under a prompt (🔐 Allow / Allow always / Deny) answer the agent"
+  ]
+  return (where === "topic" ? [...tabs, "", ...spaces] : [...spaces, "", ...tabs]).join("\n")
+}

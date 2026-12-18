@@ -1,20 +1,25 @@
 /** Quick checks of the local herdr setup. */
 import { execFileSync, spawnSync } from "node:child_process"
 import { connect } from "node:net"
+import type { Resolved } from "../core/Socket.ts"
 import { coreSocket } from "./paths.ts"
 
-/** herdr-core's version, or why it is not reachable. */
-export const core = (): Promise<{ ok: true; version: string } | { ok: false; error: string }> =>
+type CoreProbe = ({ ok: true; version: string } | { ok: false; error: string }) & { readonly socket: Resolved }
+
+/** herdr-core's version, or why it is not reachable; with the socket it tried. */
+export const core = (): Promise<CoreProbe> =>
   new Promise((resolve) => {
-    const socket = connect(coreSocket)
+    const where = coreSocket()
+    const coreSocketPath = where.path
+    const socket = connect(coreSocketPath)
     const timer = setTimeout(() => done({ ok: false, error: "no answer from herdr-core" }), 3000)
     let buffer = ""
     const done = (result: { ok: true; version: string } | { ok: false; error: string }) => {
       clearTimeout(timer)
       socket.destroy()
-      resolve(result)
+      resolve({ ...result, socket: where })
     }
-    socket.on("error", (error) => done({ ok: false, error: `${coreSocket}: ${error.message}` }))
+    socket.on("error", (error) => done({ ok: false, error: `${coreSocketPath}: ${error.message}` }))
     socket.on("connect", () => socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "hello", params: { generation: 1 } })}\n`))
     socket.on("data", (chunk) => {
       buffer += chunk.toString()

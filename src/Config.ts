@@ -60,6 +60,12 @@ export const Config = Schema.Struct({
    * herdr-link runs on several computers with one chat server.
    */
   machine: Schema.optionalKey(Schema.NonEmptyString),
+  /**
+   * Who makes and closes spaces and tabs: `app` (the herdr-app window, through
+   * its CLI), `core` (herdr-core alone, for a machine without the app) or
+   * `auto` (the default: `app` when `herdr-app` is on PATH, else `core`).
+   */
+  layout: Schema.optionalKey(Schema.Literals(["auto", "core", "app"])),
   adapters: Schema.Record(Name, AdapterSection),
   agents: Schema.optionalKey(Schema.Record(Name, Agent))
 })

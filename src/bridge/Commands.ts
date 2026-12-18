@@ -18,10 +18,15 @@ export const specs = (agents: Readonly<Record<string, Agent>>): ReadonlyArray<Co
   },
   {
     name: "space new",
-    description: "Make a herdr space (needs the herdr app open)",
+    description: "Make a herdr space",
     options: [
       { name: "name", description: "Space name", type: "string", required: true },
-      { name: "folder", description: "Folder its terminals start in, e.g. ~/Projects/api", type: "string", required: true },
+      {
+        name: "folder",
+        description: "Folder its terminals start in, e.g. ~/Projects/api (default ~/<name>, made if missing)",
+        type: "string",
+        required: false
+      },
       { name: "agent", description: "Who works in its first tab", type: "string", required: false, choices: Object.keys(agents) },
       { name: "task", description: "First message for the agent", type: "string", required: false }
     ]

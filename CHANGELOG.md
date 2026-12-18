@@ -6,6 +6,100 @@ What changed in each release of herdr-link. The format follows
 change the config or the chat protocol). Where it's heading:
 [roadmap](docs/roadmap.md).
 
+## Unreleased
+
+### Added
+
+- No herdr-app needed: `layout = "core"` makes and closes spaces and tabs
+  with herdr-core alone (the `herdr-app` document and `terminal.run`), for a
+  machine without the app window. The default `auto` uses the app when
+  `herdr-app` is on PATH. Agents started this way outlive the bridge; a
+  program name is looked up on PATH, `~/.local/bin` and the login shell; Claude
+  Code's "trust this folder?" is answered yes under the home folder
+  ([configuration](docs/configuration.md#layout)).
+- `/space new name` without a folder: `~/<name>`, used if it exists and made
+  if not (the name sanitized: one plain folder in home, never hidden, never
+  home itself); `space.create`'s `folder` is optional too.
+- Capability `archive: false`: a closed tab's thread is deleted at once
+  instead of moving to the archive room.
+- `TELEGRAM_API_BASE` (listed in the section's `env`) points the Telegram
+  adapter at another Bot API server, such as a local double for tests.
+
+### Changed
+
+- Telegram: one topic per herdr space instead of one per tab. A tab's
+  messages start with its name in bold; replying to one talks to that tab, a
+  plain message goes to the tab last replied to, else the most recently active
+  one. `/tab new [name]`, `/tab close` (after a confirm) and `/tabs` work in a
+  space's topic. A topic the owner creates is a new space with an agent tab;
+  closing a space's topic asks, then closes the space; deleting it closes the
+  space. The old per-tab topics are deleted on the first start.
+- Telegram `/exit` in a space's topic closes the space: its agents end, it
+  leaves herdr and the topic is deleted. With one tab it acts at once; with
+  more, one confirm button lists them. In General or the DM it says where to
+  use it.
+- Telegram `/help` everywhere (`/start` in the private chat too): every
+  command with its syntax and an example, plus how messages pick a tab. Inside
+  a space's topic it leads with the topic's commands. The `/` menu and the help
+  come from one list.
+- Telegram `/space` alone opens a wizard: one message, edited step by step,
+  with buttons to make a space (a folder picker over `~` that never offers `~`
+  itself, hidden folders or anything outside it, then the name; the space is
+  made at once, with no message to the agent, and the message ends as
+  "✅ name · ~/folder" with a "💬 Open name" button to the new topic), close
+  one (a confirm listing its tabs) or list them with their tabs' states and a
+  "💬 Open" button per space. `/space new <name> …` stays
+  as the typed shortcut. Inside a space's topic, `/tab` alone gives New tab /
+  Close a tab / Tabs. Only the owner's taps count; a wizard expires after 10
+  minutes, one per chat.
+- Telegram `/space` → New space asks the folder first, then the name: the
+  folder's own name is offered as a button (`-2`, `-3`… when a space has it)
+  and another can be typed. "🆕 New folder…" asks a folder name and makes
+  `~/<it>`. The ForceReply prompt is deleted as soon as it is answered or
+  cancelled, and the wizard's own text no longer repeats its question. `/tab`
+  → New tab ends with a "💬 Open" button to the space's topic. A typed
+  `/space new name folder task` still passes its task.
+- A closed space's room whose deletion fails (a network error) stays in the
+  bridge's store and the next sync deletes it, instead of being dropped and
+  logged as deleted; the Telegram adapter forgets a topic only once it is
+  really deleted.
+- Telegram wizards know where they are. `/space` in a space's topic offers
+  "Close this space" first (as `/exit`: at once with one tab, else a confirm
+  listing them), with no picker of the other spaces. `/tab` offers "Close tab
+  <the one you talk to>", plus "Other tab…" for the picker.
+- Telegram buttons go one per row (two short ones share a row), so phones no
+  longer cut their labels; wizard labels stay under 30 characters.
+- Telegram commands sent with the bot's name (`/tab@bot`, from the `/` menu in
+  a group) act exactly as without it. A command for another bot is ignored,
+  never forwarded to an agent, and commands now work in a space whose topic
+  has no tab yet.
+- herdr-core's socket is found as `hc` finds it: `HC_TERMINAL_SOCKET` or
+  `HC_SOCKET`, else the first that exists of `$XDG_RUNTIME_DIR/herdr-core/`,
+  `/run/user/<uid>/herdr-core/`, the path herdr-core records in its
+  `core.lock`, and the old `~/.local/state/herdr-core/default/default.sock`.
+  On Linux the bridge used to look only at the last one and loop on "cannot
+  connect" until `HC_TERMINAL_SOCKET` was set by hand. The bridge logs the
+  socket it uses; `herdr-link doctor` shows it, or every place it looked.
+- Telegram: an agent's replies and its progress messages are rich messages
+  (Bot API 10.1+, `sendRichMessage`): its Markdown reaches Telegram as
+  written, so headings, tables, task lists, footnotes, code blocks with their
+  language, quotes, `<details>` and `==marks==` render instead of showing as
+  raw pipes and hashes. The tab's label is its own first line, so a reply that
+  starts with `# heading` keeps it. Raw HTML Telegram would drop shows
+  literally (`<kbd>X</kbd>` as code). A long reply is split at 32768
+  characters / 500 blocks between blocks, a heading kept with its section, a
+  too-big code block cut by lines with its fence reopened. Buttons stay; if
+  Telegram refuses a rich message, it is sent once more as before (HTML) with
+  a warning in the log. Bot replies, wizards and the DM stay plain HTML, now
+  cut at 4096 by the adapter (a `/screen` keeps its last lines).
+- `layout = core`: Claude's "trust this folder?" is answered one key at a
+  time, each after looking at the screen: `down` while the cursor is on "No,
+  exit", `enter` only once it shows on "Yes", and once. Sending both keys
+  together (or answering twice while the dialog lingered) could pick "No,
+  exit", ending the agent and its new space at once.
+- Telegram commands work in the group's General topic too (`/space new`,
+  `/status`, `/space@bot …`), answered there.
+
 ## 0.6.5 (2026-11-04)
 
 ### Added

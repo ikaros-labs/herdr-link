@@ -234,7 +234,10 @@ export const AdapterToBridge = {
       "InvalidParams for an unknown agent, InternalError when herdr refuses.",
     Schema.Struct({
       name: Schema.NonEmptyString,
-      folder: Schema.NonEmptyString.annotate({ description: "Where its terminals start; `~` is the home folder." }),
+      folder: Schema.optionalKey(Schema.NonEmptyString.annotate({
+        description: "Where its terminals start; `~` is the home folder. Default: `~/<name>` (the name sanitized), " +
+          "used if it exists, else made."
+      })),
       agent: Schema.optionalKey(Schema.NonEmptyString.annotate({ description: "A configured agent's name." })),
       tab: Schema.optionalKey(Schema.NonEmptyString.annotate({
         description: "The first tab's name (with `agent`; default: the agent's name)."

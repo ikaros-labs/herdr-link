@@ -56,6 +56,8 @@ const fakeCore = Effect.gen(function*() {
         "terminal.read": unused,
         "terminal.put": unused,
         "terminal.kill": unused,
+        "terminal.rm": unused,
+        "terminal.label": unused,
         "templates.list": unused,
         "doc.get": unused,
         "doc.set": unused,

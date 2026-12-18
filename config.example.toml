@@ -3,6 +3,8 @@
 # Secrets go in ~/.config/herdr-link/.env, never here.
 
 # machine = "laptop"   # only with herdr-link on several computers: added to category names
+# layout = "auto"      # who makes spaces and tabs: "app" (herdr-app), "core" (herdr-core alone,
+#                      # no app window needed) or "auto" (app when herdr-app is on PATH, else core)
 
 [adapters.discord]
 command = ["herdr-link-discord"]   # argv of the adapter process

@@ -88,6 +88,7 @@ export const CoreMethods = {
       name: Schema.optionalKey(Schema.String),
       keep: Schema.optionalKey(Schema.Boolean),
       no_parent: Schema.optionalKey(Schema.Boolean),
+      outlive_parent: Schema.optionalKey(Schema.Boolean),
       wait: Schema.optionalKey(Schema.Boolean)
     }),
     Terminal
@@ -131,6 +132,13 @@ export const CoreMethods = {
     Schema.Struct({ path: Schema.String, bytes: Schema.Int })
   ),
   "terminal.kill": request("terminal.kill", "End the program.", TerminalRef, Schema.Json),
+  "terminal.rm": request("terminal.rm", "Remove a finished terminal.", TerminalRef, Schema.Json),
+  "terminal.label": request(
+    "terminal.label",
+    "Set labels (`key=` removes one).",
+    Schema.Struct({ terminal: Schema.String, labels: Labels }),
+    Schema.Json
+  ),
   "templates.list": request(
     "templates.list",
     "Templates by name.",

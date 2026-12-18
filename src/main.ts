@@ -2,6 +2,7 @@
  * The bridge: `herdr-link [run] [config.toml]`. Starts the adapters, connects to
  * herdr-core, listens for agent hooks and runs the bridge core.
  */
+import { describe, resolveCoreSocket } from "./core/Socket.ts"
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
 import { Effect, Layer, Schedule, type Stream } from "effect"
 import { ChildProcessSpawner } from "effect/process"
@@ -13,6 +14,7 @@ import * as Adapters from "./chat/Adapters.ts"
 import { Chat } from "./chat/Chat.ts"
 import * as HookInstall from "./cli/hooks.ts"
 import { BridgeConfig, defaultPath } from "./Config.ts"
+import * as CoreLayout from "./core/CoreLayout.ts"
 import * as HerdrApp from "./core/HerdrApp.ts"
 import * as HerdrCore from "./core/HerdrCore.ts"
 
@@ -66,9 +68,20 @@ const run = (hooks: Stream.Stream<Hooks.HookMessage>, configPath: string) => Eff
   yield* reportStatus(configPath)
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
   const withSpawner = Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)
+  const core = yield* HerdrCore.HerdrCore
+  const layout = config.layout === undefined || config.layout === "auto"
+    ? (HerdrApp.onPath() ? "app" : "core")
+    : config.layout
+  yield* Effect.logInfo(`spaces and tabs through ${layout === "app" ? "herdr-app" : "herdr-core alone"}`)
+  const app: HerdrApp.HerdrApp = layout === "core" ? yield* CoreLayout.make(core) : {
+    closeTab: (id) => HerdrApp.closeTab(id).pipe(withSpawner),
+    newTab: (tab) => HerdrApp.newTab(tab).pipe(withSpawner),
+    newSpace: (space) => HerdrApp.newSpace(space).pipe(withSpawner),
+    closeSpace: (id) => HerdrApp.closeSpace(id).pipe(withSpawner)
+  }
   yield* Bridge.run({
     chat: yield* Chat,
-    core: yield* HerdrCore.HerdrCore,
+    core,
     hooks,
     agents: config.agents ?? {},
     ...(config.machine === undefined ? {} : { machine: config.machine }),
@@ -76,24 +89,21 @@ const run = (hooks: Stream.Stream<Hooks.HookMessage>, configPath: string) => Eff
     withoutDashboard: Object.entries(config.adapters).filter(([, section]) => section.dashboard === false).map(([name]) => name),
     progressEvery: "15 seconds",
     atDesk: () => LocalState.atDesk(),
-    app: {
-      closeTab: (id) => HerdrApp.closeTab(id).pipe(withSpawner),
-      newTab: (tab) => HerdrApp.newTab(tab).pipe(withSpawner),
-      newSpace: (space) => HerdrApp.newSpace(space).pipe(withSpawner),
-      closeSpace: (id) => HerdrApp.closeSpace(id).pipe(withSpawner)
-    }
+    app
   })
 })
 
 const main = (configPath: string | undefined) => Effect.gen(function*() {
   const path = configPath ?? (yield* defaultPath)
   yield* Effect.logInfo(`config: ${path}`)
+  const socket = resolveCoreSocket()
+  yield* (socket.found ? Effect.logInfo(describe(socket)) : Effect.logWarning(describe(socket)))
   // First, so a second bridge stops before it starts adapters.
   const hooks = yield* Hooks.listen(Hooks.defaultSocket())
   return yield* run(hooks, path).pipe(
     Effect.provide(Layer.mergeAll(
       Adapters.layer.pipe(Layer.provideMerge(BridgeConfig.layerFile(path))),
-      HerdrCore.layer()
+      HerdrCore.layer(socket.path)
     ))
   )
 }).pipe(

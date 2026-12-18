@@ -12,6 +12,7 @@
 import { type Cause, Context, Duration, Effect, Layer, Predicate, Queue, RcRef, Schedule, Schema, type Scope, Stream } from "effect"
 import * as Peer from "../protocol/Peer.ts"
 import type { Params, Result } from "../protocol/Rpc.ts"
+import { resolveCoreSocket } from "./Socket.ts"
 import * as SocketTransport from "../protocol/SocketTransport.ts"
 import type { Transport } from "../protocol/Transport.ts"
 import { type CoreEvent, decodeEvent } from "./Events.ts"
@@ -33,10 +34,8 @@ export class HerdrCore extends Context.Service<HerdrCore, {
   readonly events: Stream.Stream<CoreEvent>
 }>()("herdr-link/core/HerdrCore") {}
 
-/** Default socket: `$HC_TERMINAL_SOCKET` inside herdr terminals, else the per-user path. */
-export const defaultSocket = () =>
-  process.env.HC_TERMINAL_SOCKET ??
-    `${process.env.HOME ?? ""}/.local/state/herdr-core/default/default.sock`
+/** Default socket: `$HC_TERMINAL_SOCKET` (set inside herdr terminals), else found as `hc` finds it (`Socket.ts`). */
+export const defaultSocket = () => resolveCoreSocket().path
 
 const idleTimeToLive = Duration.minutes(1)
 const silenceLimit = Duration.seconds(45) // heartbeats come every 15 s

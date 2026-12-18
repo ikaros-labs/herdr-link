@@ -61,10 +61,10 @@ Only one program at a time may read a bot's messages: a second herdr-link, a
 webhook or another tool uses the same token. Stop it, or make a new token
 with `/revoke` in BotFather.
 
-**Telegram: a deleted topic's tab is still open.**
+**Telegram: a deleted topic's space is still open.**
 Telegram doesn't tell bots about deleted topics; herdr-link checks its topics
-every minute, so the tab closes within a minute. Closing the topic acts at
-once.
+every minute, so the space closes within a minute. Closing the topic asks
+at once.
 
 **Too many messages in the private chat.**
 The live dashboard is one message edited in place. If you'd rather ask for it,
