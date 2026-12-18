@@ -367,6 +367,40 @@
       }
     },
     {
+      "name": "message.delete",
+      "description": "Delete a message the adapter posted (a progress message once the turn ends). NotFound if it is gone; an adapter that cannot delete answers MethodNotFound and the bridge edits it instead.",
+      "tags": [
+        {
+          "$ref": "#/components/tags/bridge-to-adapter"
+        }
+      ],
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "place",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Place"
+          }
+        },
+        {
+          "name": "message",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/MessageId"
+          }
+        }
+      ],
+      "result": {
+        "name": "message.delete.result",
+        "schema": {
+          "not": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
       "name": "react",
       "description": "Add the bot's reaction to a message.",
       "tags": [
@@ -771,10 +805,91 @@
             "text": {
               "type": "string",
               "description": "Markdown (the Discord subset: bold, italics, code, code blocks, links). Adapters convert or strip it."
+            },
+            "actions": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/Action"
+              },
+              "description": "Buttons under the reply; a press comes back as action.pressed."
             }
           },
           "required": [
             "text"
+          ],
+          "additionalProperties": true
+        }
+      }
+    },
+    {
+      "name": "settings.get",
+      "description": "This machine's settings, with where each value comes from, for a settings screen.",
+      "tags": [
+        {
+          "$ref": "#/components/tags/adapter-to-bridge"
+        }
+      ],
+      "paramStructure": "by-name",
+      "params": [],
+      "result": {
+        "name": "settings.get.result",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "settings": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/Setting"
+              }
+            }
+          },
+          "required": [
+            "settings"
+          ],
+          "additionalProperties": true
+        }
+      }
+    },
+    {
+      "name": "settings.set",
+      "description": "Set one setting (it applies at once), or without `value` go back to the config's. InvalidParams with the reason for a refused value. Answers with all settings.",
+      "tags": [
+        {
+          "$ref": "#/components/tags/adapter-to-bridge"
+        }
+      ],
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "key",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        {
+          "name": "value",
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "settings.set.result",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "settings": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/Setting"
+              }
+            }
+          },
+          "required": [
+            "settings"
           ],
           "additionalProperties": true
         }
@@ -1258,6 +1373,69 @@
             }
           ]
         }
+      },
+      "SettingChoice": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "value",
+          "label"
+        ],
+        "additionalProperties": true
+      },
+      "Setting": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "description": "What `settings.set` takes as `key`."
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1
+          },
+          "value": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "here",
+              "config",
+              "default"
+            ],
+            "description": "here: set from the chat (`settings.set`); config: the config file's; default: built in."
+          },
+          "choices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SettingChoice"
+            }
+          },
+          "typed": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A typed value is taken too; this asks for one."
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "value",
+          "source",
+          "choices"
+        ],
+        "additionalProperties": true,
+        "description": "One of the machine's settings, for a settings screen the adapter draws."
       }
     },
     "tags": {

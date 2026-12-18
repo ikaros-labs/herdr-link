@@ -55,6 +55,8 @@ describe("agent hook", () => {
       yield* runHook(socket, { hook_event_name: "SessionStart" })
       yield* runHook(socket, { hook_event_name: "PreToolUse" })
       yield* runHook(socket, { hook_event_name: "PreToolUse", transcript_path: fresh })
+      yield* runHook(socket, { hook_event_name: "UserPromptSubmit", prompt: "typed outside herdr" }, null)
+      yield* runHook(socket, { hook_event_name: "UserPromptSubmit" })
       // Forwarded:
       const output = yield* runHook(socket, { hookEventName: "Stop", lastAssistantMessage: "grok says hi", reason: "end_turn" })
       assert.strictEqual(output, "") // prints nothing: never blocks the stop
@@ -73,7 +75,10 @@ describe("agent hook", () => {
         }
       })
 
-      const got = yield* messages.pipe(Stream.take(4), Stream.runCollect)
+      // A prompt submitted in the tab, printing nothing (its output would reach the model).
+      assert.strictEqual(yield* runHook(socket, { hook_event_name: "UserPromptSubmit", prompt: "fix the login\nplease" }), "")
+
+      const got = yield* messages.pipe(Stream.take(5), Stream.runCollect)
       assert.deepStrictEqual([...got], [
         { terminal: "t5", event: "Stop", text: "grok says hi" },
         { terminal: "t5", event: "Stop", text: "Looking.\n\nFixed: missing import." },
@@ -85,7 +90,8 @@ describe("agent hook", () => {
             { question: "Pick one", header: "One", multiSelect: false, options: [{ label: "A", description: "first" }] },
             { question: "Layout?", multiSelect: false, preview: true, options: [{ label: "Two columns" }, { label: "Grid" }] }
           ]
-        }
+        },
+        { terminal: "t5", event: "UserPromptSubmit", text: "fix the login\nplease" }
       ])
     }).pipe(Effect.scoped))
 

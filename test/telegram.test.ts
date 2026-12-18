@@ -165,6 +165,8 @@ describe("/help and the / menu", () => {
       assert.include(text, "Swipe-reply to a tab's message → that tab")
       assert.include(text, "the tab you last replied to, else the most recently active one")
       assert.include(text, "Allow / Allow always / Deny")
+      assert.include(text, "`//exit`, `//help`: send the command to Claude instead of the bot")
+      assert.include(text, "`/mode [mode]`")
     }
   })
 
@@ -172,7 +174,7 @@ describe("/help and the / menu", () => {
     const text = helpText(bridge, "topic")
     for (const spec of allSpecs(bridge)) assert.include(text, `\`${usage(spec)}\``)
     const menu = menuOf(bridge)
-    assert.deepStrictEqual(menu.map((m) => m.command), ["screen", "status", "space", "tab", "tabs", "exit", "help"])
+    assert.deepStrictEqual(menu.map((m) => m.command), ["screen", "mode", "status", "space", "tab", "tabs", "exit", "settings", "help"])
     for (const entry of menu) {
       assert.match(entry.command, /^[a-z0-9_]{1,32}$/)
       assert.isAtMost(entry.description.length, 256)
@@ -192,6 +194,8 @@ describe("/help and the / menu", () => {
 
   it("is one of the adapter's own commands, with or without the bot's name", () => {
     assert.deepStrictEqual(ownCommand("/help@herdr_bot", "herdr_bot"), { name: "help", sub: "", rest: "" })
+    assert.deepStrictEqual(ownCommand("/settings", "herdr_bot"), { name: "settings", sub: "", rest: "" })
+    assert.isUndefined(ownCommand("/mode", "herdr_bot")) // the bridge's: it reads the tab's screen
     assert.isUndefined(ownCommand("/helpme", "herdr_bot"))
   })
 })

@@ -34,6 +34,7 @@ const fakeAdapter = (transport: Transport.Transport, posted: Queue.Queue<string>
       "thread.ensure": notImplemented,
       "message.post": ({ text }) => Queue.offer(posted, text).pipe(Effect.as({ message: MessageId.make("m1") })),
       "message.edit": notImplemented,
+      "message.delete": notImplemented,
       react: () => Effect.die("boom"),
       ask: notImplemented,
       "thread.delete": notImplemented,
@@ -64,7 +65,9 @@ const bridge = (
       "reaction.added": () => Effect.void,
       "action.pressed": () => Effect.void,
       "command.invoked": ({ command }) => Effect.succeed({ text: `ran ${command}` }),
-      "space.create": () => Effect.succeed({})
+      "space.create": () => Effect.succeed({}),
+      "settings.get": () => Effect.succeed({ settings: [] }),
+      "settings.set": () => Effect.succeed({ settings: [] })
     })
   })
 

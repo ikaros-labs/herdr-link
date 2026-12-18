@@ -32,6 +32,20 @@ export interface SpaceCreateEvent {
   readonly reply: Deferred.Deferred<Result<AdapterToBridge["space.create"]>, RpcError>
 }
 
+/** An adapter reads or changes the machine's settings; the bridge answers through `reply`. */
+export interface SettingsGetEvent {
+  readonly _tag: "settings.get"
+  readonly adapter: string
+  readonly params: Params<AdapterToBridge["settings.get"]>
+  readonly reply: Deferred.Deferred<Result<AdapterToBridge["settings.get"]>, RpcError>
+}
+export interface SettingsSetEvent {
+  readonly _tag: "settings.set"
+  readonly adapter: string
+  readonly params: Params<AdapterToBridge["settings.set"]>
+  readonly reply: Deferred.Deferred<Result<AdapterToBridge["settings.set"]>, RpcError>
+}
+
 /** An adapter finished `hello` (first start or restart): time to sync its rooms. */
 export interface AdapterConnected {
   readonly _tag: "adapter.connected"
@@ -46,7 +60,17 @@ export interface AdapterDisconnected {
   readonly reason: string
 }
 
-export type ChatEvent = OwnerEvent | CommandEvent | SpaceCreateEvent | AdapterConnected | AdapterDisconnected
+/** Requests from an adapter that the bridge core answers. */
+export type RequestEvent = CommandEvent | SpaceCreateEvent | SettingsGetEvent | SettingsSetEvent
+
+export type ChatEvent =
+  | OwnerEvent
+  | CommandEvent
+  | SpaceCreateEvent
+  | SettingsGetEvent
+  | SettingsSetEvent
+  | AdapterConnected
+  | AdapterDisconnected
 
 export interface ConnectedAdapter {
   readonly name: string

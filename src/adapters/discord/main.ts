@@ -412,6 +412,14 @@ const handlers = (): Peer.Handlers<typeof BridgeToAdapter> => ({
       return {}
     }),
 
+  "message.delete": ({ place, message }) =>
+    Effect.gen(function*() {
+      const s = yield* current()
+      const channel = yield* channelOf(s, place)
+      yield* discord("delete", () => channel.messages.delete(message))
+      return {}
+    }),
+
   react: ({ place, message, emoji }) =>
     Effect.gen(function*() {
       const s = yield* current()
@@ -526,7 +534,12 @@ const run = Effect.gen(function*() {
           command: sub === null ? interaction.commandName : `${interaction.commandName} ${sub}`,
           args
         }).pipe(Effect.catch((error) => Effect.succeed({ text: `⚠️ ${error.message}` })))
-        yield* discord("reply", () => interaction.editReply({ content: reply.text.slice(0, maxText), allowedMentions: { parse: [] } }))
+        const actions = "actions" in reply ? reply.actions : undefined
+        yield* discord("reply", () => interaction.editReply({
+          content: reply.text.slice(0, maxText),
+          allowedMentions: { parse: [] },
+          ...(actions === undefined || session === undefined ? {} : { components: actionRows(session, actions) })
+        }))
       }))
       return
     }

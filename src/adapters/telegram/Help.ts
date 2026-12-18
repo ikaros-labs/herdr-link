@@ -19,11 +19,12 @@ export const ownSpecs: ReadonlyArray<CommandSpec> = [
   { name: "tabs", description: "This space's tabs and what they are doing", options: [] },
   { name: "tab close", description: "Close the tab you last addressed (asks first)", options: [] },
   { name: "exit", description: "Close this space, its agents and the topic (asks first with 2+ tabs)", options: [] },
+  { name: "settings", description: "This machine's settings: acknowledgement, new Claude tabs' mode and model, folders", options: [] },
   { name: "help", description: "What you can do here", options: [] }
 ]
 
 /** Commands that act on the space whose topic they are sent in. */
-const inTopic = new Set(["tab new", "tabs", "tab close", "exit", "screen"])
+const inTopic = new Set(["tab new", "tabs", "tab close", "exit", "screen", "mode"])
 
 /** One concrete example for a command that takes arguments. */
 const examples: Readonly<Record<string, string>> = {
@@ -63,6 +64,7 @@ export const helpText = (bridge: ReadonlyArray<CommandSpec>, where: "topic" | "e
     ...topic,
     "• A plain message → the tab you last replied to, else the most recently active one",
     "• Swipe-reply to a tab's message → that tab",
+    "• `//exit`, `//help`: send the command to Claude instead of the bot",
     "• Buttons under a prompt (🔐 Allow / Allow always / Deny) answer the agent"
   ]
   return (where === "topic" ? [...tabs, "", ...spaces] : [...spaces, "", ...tabs]).join("\n")

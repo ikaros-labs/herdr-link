@@ -6,7 +6,7 @@ import * as Bridge from "../src/bridge/Bridge.ts"
 import type { HookMessage } from "../src/bridge/Hooks.ts"
 import { chunk } from "../src/bridge/Text.ts"
 import type { Chat, ChatEvent } from "../src/chat/Chat.ts"
-import type { Agent } from "../src/Config.ts"
+import type { Agent, Settings as ConfigSettings } from "../src/Config.ts"
 import type { CoreEvent } from "../src/core/Events.ts"
 import { CoreError, type HerdrCore } from "../src/core/HerdrCore.ts"
 import type { Terminal } from "../src/core/Methods.ts"
@@ -67,9 +67,17 @@ const setupWith = (
     readonly atDesk?: () => boolean
     /** The first `room.delete` calls fail (the network). */
     readonly roomDeleteFailures?: number
+    /** The config's `[settings]`; default: acknowledge with 👀, as before the setting existed. */
+    readonly settings?: ConfigSettings
+    /** What `terminal.read` shows, and what a key does to it (`/mode`). */
+    readonly screen?: () => string
+    readonly onKeys?: (keys: ReadonlyArray<string>) => void
+    /** `message.delete` answers MethodNotFound (an adapter that cannot delete). */
+    readonly noDelete?: boolean
   } = {}
 ) => Effect.gen(function*() {
   let roomDeleteFailures = extra.roomDeleteFailures ?? 0
+  const settingsFile = join(mkdtempSync(join(tmpdir(), "hl-settings-")), "settings.json")
   const docs = new Map<string, { value: unknown; version: number }>([["herdr-app", { value: layout, version: 1 }]])
   const coreEvents = yield* Queue.unbounded<CoreEvent>()
   const chatEvents = yield* Queue.unbounded<ChatEvent>()
@@ -86,13 +94,18 @@ const setupWith = (
           docs.set(params.name, { value: params.value, version })
           return Effect.succeed({ version })
         }
-        if (method === "terminal.read") return Effect.succeed({ text: "line 1   \n```code```\n$ ready\n\n\n", complete: true, how: "screen" })
+        if (method === "terminal.read") {
+          return Effect.succeed({ text: extra.screen?.() ?? "line 1   \n```code```\n$ ready\n\n\n", complete: true, how: "screen" })
+        }
         if (method === "terminal.put") {
           return Queue.offer(coreCalls, { method, params }).pipe(
             Effect.as({ path: `/state/files/${params.terminal}/${params.name}`, bytes: Buffer.from(params.data, "base64").length })
           )
         }
-        if (method === "terminal.keys") return Queue.offer(coreCalls, { method, params }).pipe(Effect.as({ turn: 1 }))
+        if (method === "terminal.keys") {
+          extra.onKeys?.(params.keys)
+          return Queue.offer(coreCalls, { method, params }).pipe(Effect.as({ turn: 1 }))
+        }
         if (method === "terminal.send") {
           return Queue.offer(coreCalls, { method, params }).pipe(
             Effect.andThen(params.text === "blocked" ? Effect.fail(new CoreError({ method, kind: "blocked", message: "blocked" })) : Effect.succeed({ turn: 1 }))
@@ -111,6 +124,8 @@ const setupWith = (
         Effect.andThen(
           method === "room.delete" && roomDeleteFailures-- > 0
             ? Effect.fail(new RpcError({ code: -32603, message: "network: ECONNRESET" }))
+            : method === "message.delete" && extra.noDelete === true
+            ? Effect.fail(new RpcError({ code: -32601, message: "no such method" }))
             : Effect.void
         ),
         Effect.as(
@@ -132,7 +147,9 @@ const setupWith = (
     core,
     agents,
     hooks: Stream.fromQueue(hooks),
-    ...(({ roomDeleteFailures: _, ...rest }) => rest)(extra),
+    ...(({ roomDeleteFailures: _, screen: _s, onKeys: _k, noDelete: _n, settings: _st, ...rest }) => rest)(extra),
+    settings: extra.settings ?? { ack: "reaction" },
+    settingsFile,
     app: {
       closeTab: (id) => Queue.offer(closedTabs, id).pipe(Effect.asVoid),
       newTab: (tab) =>
@@ -145,7 +162,7 @@ const setupWith = (
     }
   }).pipe(Effect.forkScoped)
   const take = Queue.take(calls)
-  return { docs, coreEvents, chatEvents, take, calls, hooks, coreCalls, closedTabs, appCalls }
+  return { docs, coreEvents, chatEvents, take, calls, hooks, coreCalls, closedTabs, appCalls, settingsFile }
 })
 const setup = setupWith()
 
@@ -1428,5 +1445,334 @@ describe("agentOf", () => {
       "shell"
     )
     assert.isUndefined(Bridge.agentOf(agents, terminal("t")))
+  })
+})
+
+describe("acknowledgement and the turn's progress message (ack setting)", () => {
+  const begin = (extra: Parameters<typeof setupWith>[0] = {}) =>
+    Effect.gen(function*() {
+      const env = yield* setupWith({ progressEvery: "15 seconds", ...extra })
+      yield* Queue.offer(env.coreEvents, { _tag: "snapshot", seq: 1, terminals: [terminal("t1", { template: "claude", status: { state: "done" } })] })
+      yield* Queue.offer(env.chatEvents, { _tag: "adapter.connected", adapter: "discord", info: { name: "d", version: "0" }, capabilities })
+      yield* Effect.all([env.take, env.take, env.take])
+      const say = (text: string, message = "m9") =>
+        Queue.offer(env.chatEvents, {
+          _tag: "message.received",
+          adapter: "discord",
+          params: { place: { kind: "thread", thread: ThreadId.make("thread-✳️main") }, message: MessageId.make(message), text, attachments: [] }
+        })
+      return { ...env, say }
+    })
+
+  it.effect("message: a silent 'on it' reply becomes the progress message, then is deleted and the reply posted new", () =>
+    Effect.gen(function*() {
+      const env = yield* begin({ settings: { ack: "message" } })
+      yield* env.say("run the tests")
+      yield* Queue.take(env.coreCalls) // terminal.send
+      const onIt = yield* env.take
+      assert.deepStrictEqual([onIt.method, onIt.params.text, onIt.params.replyTo, onIt.params.silent], ["message.post", "⏳ on it…", "m9", true])
+      yield* Queue.offer(env.coreEvents, { _tag: "status", seq: 2, address: "t1", status: { state: "working" } })
+      yield* Queue.offer(env.hooks, { terminal: "t1", event: "PreToolUse", text: "Reading the code." })
+      yield* TestClock.adjust("30 seconds")
+      assert.strictEqual(yield* Queue.size(env.calls), 0) // still "on it": no edit for a quick turn
+      yield* TestClock.adjust("30 seconds")
+      const edited = yield* env.take
+      assert.deepStrictEqual([edited.method, edited.params.message, edited.params.text], ["message.edit", "m1", "⏳ working · 1 min\n› Reading the code."])
+      // No second message for the same turn, whatever comes.
+      yield* env.say("and the lint", "m10")
+      yield* Queue.take(env.coreCalls)
+      yield* Effect.yieldNow
+      assert.strictEqual(yield* Queue.size(env.calls), 0)
+
+      yield* Queue.offer(env.hooks, { terminal: "t1", event: "Stop", text: "All green." })
+      const removed = yield* env.take
+      assert.deepStrictEqual([removed.method, removed.params.message], ["message.delete", "m1"])
+      const reply = yield* env.take
+      assert.deepStrictEqual([reply.method, reply.params.text], ["message.post", "All green."])
+      yield* Queue.offer(env.coreEvents, { _tag: "status", seq: 3, address: "t1", status: { state: "done" } })
+      yield* TestClock.adjust("5 seconds")
+      assert.strictEqual(yield* Queue.size(env.calls), 0) // the hook's reply said it: no "Done", nothing to delete
+    }))
+
+  it.effect("message: a prompt at the end of the turn is posted new, after the placeholder is deleted", () =>
+    Effect.gen(function*() {
+      const env = yield* begin({ settings: { ack: "message" } })
+      yield* env.say("deploy")
+      yield* Queue.take(env.coreCalls)
+      yield* env.take // on it
+      yield* Queue.offer(env.coreEvents, { _tag: "status", seq: 2, address: "t1", status: { state: "working" } })
+      yield* Queue.offer(env.coreEvents, { _tag: "status", seq: 3, address: "t1", status: { state: "blocked", kind: "permission", msg: "Run deploy.sh?" } })
+      const removed = yield* env.take
+      assert.deepStrictEqual([removed.method, removed.params.message], ["message.delete", "m1"])
+      const prompt = yield* env.take
+      assert.strictEqual(prompt.method, "message.post")
+      assert.include(prompt.params.text, "Run deploy.sh?")
+      assert.isAbove(prompt.params.actions.length, 0)
+    }))
+
+  it.effect("message: an adapter that cannot delete gets the one-line summary instead", () =>
+    Effect.gen(function*() {
+      const env = yield* begin({ settings: { ack: "message" }, noDelete: true })
+      yield* env.say("go")
+      yield* Queue.take(env.coreCalls)
+      yield* env.take
+      yield* Queue.offer(env.coreEvents, { _tag: "status", seq: 2, address: "t1", status: { state: "working" } })
+      yield* Queue.offer(env.coreEvents, { _tag: "status", seq: 3, address: "t1", status: { state: "done" } })
+      assert.strictEqual((yield* env.take).method, "message.delete")
+      const edit = yield* env.take
+      assert.deepStrictEqual([edit.method, edit.params.text], ["message.edit", "✅ worked 1 min"])
+    }))
+
+  it.effect("message: an 'on it' the agent never starts on is taken back after a minute", () =>
+    Effect.gen(function*() {
+      const env = yield* begin({ settings: { ack: "message" } })
+      yield* env.say("hello?")
+      yield* Queue.take(env.coreCalls)
+      yield* env.take
+      // A repeated "done" (the last turn's) does not end it.
+      yield* Queue.offer(env.coreEvents, { _tag: "status", seq: 2, address: "t1", status: { state: "done", msg: "x" } })
+      yield* TestClock.adjust("45 seconds")
+      assert.strictEqual(yield* Queue.size(env.calls), 0)
+      yield* TestClock.adjust("15 seconds")
+      assert.strictEqual((yield* env.take).method, "message.delete")
+    }))
+
+  it.effect("none posts nothing; reaction keeps 👀; a long turn's own progress message still shrinks with reaction", () =>
+    Effect.gen(function*() {
+      const quiet = yield* begin({ settings: { ack: "none" } })
+      yield* quiet.say("hi")
+      yield* Queue.take(quiet.coreCalls)
+      yield* Effect.yieldNow
+      assert.strictEqual(yield* Queue.size(quiet.calls), 0)
+
+      const env = yield* begin({ settings: { ack: "reaction" } })
+      yield* env.say("hi")
+      yield* Queue.take(env.coreCalls)
+      assert.strictEqual((yield* env.take).method, "react")
+    }))
+
+  it.effect("the setting changed from the chat applies to the next message, and Reset goes back to the config's", () =>
+    Effect.gen(function*() {
+      const env = yield* begin({ settings: { ack: "reaction" } })
+      const ask = <K extends "settings.get" | "settings.set">(tag: K, params: any) =>
+        Effect.gen(function*() {
+          const reply = yield* Deferred.make<any, any>()
+          yield* Queue.offer(env.chatEvents, { _tag: tag, adapter: "discord", params, reply } as any)
+          return yield* Deferred.await(reply).pipe(Effect.result)
+        })
+      const before = yield* ask("settings.get", {})
+      assert.isTrue(Result.isSuccess(before))
+      const ack = (before as any).success.settings.find((s: any) => s.key === "ack")
+      assert.deepStrictEqual([ack.value, ack.source], ["reaction", "config"])
+      assert.deepStrictEqual(ack.choices.map((c: any) => c.value), ["message", "reaction", "none"])
+
+      const refused = yield* ask("settings.set", { key: "ack", value: "loud" })
+      assert.isTrue(Result.isFailure(refused))
+      assert.include((refused as any).failure.message, "one of message, reaction, none")
+
+      const set = yield* ask("settings.set", { key: "ack", value: "none" })
+      assert.deepStrictEqual(
+        ((set as any).success.settings.find((s: any) => s.key === "ack")),
+        { ...ack, value: "none", source: "here" }
+      )
+      yield* env.say("quiet please")
+      yield* Queue.take(env.coreCalls)
+      yield* Effect.yieldNow
+      assert.strictEqual(yield* Queue.size(env.calls), 0)
+
+      const reset = yield* ask("settings.set", { key: "ack" })
+      assert.strictEqual((reset as any).success.settings.find((s: any) => s.key === "ack").source, "config")
+      yield* env.say("again")
+      yield* Queue.take(env.coreCalls)
+      assert.strictEqual((yield* env.take).method, "react")
+    }))
+
+  it.effect("new Claude tabs get --permission-mode and --model from the settings; default adds nothing", () =>
+    Effect.gen(function*() {
+      const env = yield* begin({ settings: { ack: "reaction", claude_mode: "manual", claude_model: "opus" } })
+      const reply = yield* Deferred.make<{ text: string }, any>()
+      yield* Queue.offer(env.chatEvents, {
+        _tag: "command.invoked",
+        adapter: "discord",
+        params: { place: { kind: "direct" }, command: "space new", args: { name: "web", folder: "~/p/web", agent: "claude" } },
+        reply
+      })
+      yield* Deferred.await(reply)
+      assert.deepStrictEqual((yield* Queue.take(env.appCalls)).params.argv, ["claude", "--permission-mode", "manual", "--model", "opus"])
+      assert.deepStrictEqual(Bridge.isClaude({ argv: ["/usr/bin/claude", "--x"], emoji: "x" }), true)
+      assert.deepStrictEqual(Bridge.isClaude({ argv: ["zsh"], emoji: "x" }), false)
+    }))
+})
+
+describe("/mode", () => {
+  /** A fake Claude footer that shift+tab moves round `cycle`. */
+  const claude = (cycle: ReadonlyArray<string>, at = 0) => {
+    let index = at
+    const footer = (mode: string) => `❯ \n────\n  ${mode === "manual" ? "⏸ manual mode on · ? for shortcuts" : `⏵⏵ ${mode} on (shift+tab to cycle)`}\n`
+    return {
+      screen: () => footer(cycle[index]!),
+      onKeys: (keys: ReadonlyArray<string>) => {
+        if (keys.includes("shift+tab")) index = (index + 1) % cycle.length
+      },
+      now: () => cycle[index]
+    }
+  }
+
+  const begin = (fake: ReturnType<typeof claude> | { screen: () => string; onKeys?: () => void }, shell = false) =>
+    Effect.gen(function*() {
+      const env = yield* setupWith({ screen: fake.screen, ...(fake.onKeys === undefined ? {} : { onKeys: fake.onKeys }) })
+      const thread = shell ? "thread-🐚main" : "thread-✳️main"
+      yield* Queue.offer(env.coreEvents, {
+        _tag: "snapshot",
+        seq: 1,
+        terminals: [shell ? terminal("t1", { foreground: { pid: 1, name: "zsh", argv: ["zsh"], cwd: "/" } }) : terminal("t1", { template: "claude" })]
+      })
+      yield* Queue.offer(env.chatEvents, { _tag: "adapter.connected", adapter: "discord", info: { name: "d", version: "0" }, capabilities })
+      yield* Effect.all([env.take, env.take, env.take])
+      const command = (args: Record<string, string> = {}) =>
+        Effect.gen(function*() {
+          const reply = yield* Deferred.make<any, any>()
+          yield* Queue.offer(env.chatEvents, {
+            _tag: "command.invoked",
+            adapter: "discord",
+            params: { place: { kind: "thread", thread: ThreadId.make(thread) }, command: "mode", args },
+            reply
+          })
+          return yield* Deferred.await(reply)
+        })
+      const press = (action: string) =>
+        Queue.offer(env.chatEvents, {
+          _tag: "action.pressed",
+          adapter: "discord",
+          params: { place: { kind: "thread", thread: ThreadId.make("thread-✳️main") }, message: MessageId.make("r1"), action: ActionId.make(action) }
+        })
+      const keys = Effect.gen(function*() {
+        const all = yield* Queue.clear(env.coreCalls)
+        return [...all].filter((c) => c.method === "terminal.keys").map((c) => c.params.keys.join(" "))
+      })
+      return { ...env, command, press, keys }
+    })
+
+  it.effect("shows the mode with a button per mode, and switches one shift+tab at a time until the footer says so", () =>
+    Effect.gen(function*() {
+      const fake = claude(["bypass permissions", "auto mode", "manual", "accept edits"])
+      const env = yield* begin(fake)
+      const shown = yield* env.command()
+      assert.strictEqual(shown.text, "Claude is in **bypass permissions** mode. Switch to:")
+      assert.deepStrictEqual(shown.actions!.map((a: any) => a.label), ["✅ Bypass", "Accept edits", "Manual", "Plan", "Cancel"])
+      assert.deepStrictEqual(shown.actions!.map((a: any) => a.id), ["mode:t1:bypassPermissions", "mode:t1:acceptEdits", "mode:t1:manual", "mode:t1:plan", "mode:t1:cancel"])
+
+      yield* env.press("mode:t1:manual")
+      const switching = yield* env.take
+      assert.deepStrictEqual([switching.method, switching.params.text, switching.params.actions], ["message.edit", "⏳ Switching to manual…", []])
+      yield* TestClock.adjust("5 seconds")
+      const done = yield* env.take
+      assert.deepStrictEqual([done.method, done.params.message, done.params.text], ["message.edit", "r1", "✅ Now in **manual** mode."])
+      assert.deepStrictEqual(yield* env.keys, ["shift+tab", "shift+tab"]) // bypass → auto → manual: one key each
+      assert.strictEqual(fake.now(), "manual")
+    }))
+
+  it.effect("a mode not in the tab's cycle: stops where it started and says so", () =>
+    Effect.gen(function*() {
+      const fake = claude(["bypass permissions", "auto mode", "manual", "accept edits"])
+      const env = yield* begin(fake)
+      yield* env.press("mode:t1:plan")
+      yield* env.take
+      yield* TestClock.adjust("10 seconds")
+      const done = yield* env.take
+      assert.include(done.params.text, "**plan** is not in this tab's shift+tab cycle (bypass permissions → auto → manual → accept edits → bypass permissions); left it in **bypass permissions**")
+      assert.include(done.params.text, "`//plan`")
+      assert.deepStrictEqual((yield* env.keys).length, 4)
+      assert.strictEqual(fake.now(), "bypass permissions")
+    }))
+
+  it.effect("presses nothing when the footer can't be read", () =>
+    Effect.gen(function*() {
+      const dialog = yield* begin({ screen: () => "Do you trust this folder?\n❯ Yes\n  No\n" })
+      assert.include((yield* dialog.command()).text, "Can't see Claude's mode")
+      yield* dialog.press("mode:t1:manual")
+      yield* dialog.take
+      yield* TestClock.adjust("5 seconds")
+      assert.include((yield* dialog.take).params.text, "no keys pressed")
+      assert.deepStrictEqual(yield* dialog.keys, [])
+    }))
+
+  it.effect("answers a tab that is not Claude without buttons", () =>
+    Effect.gen(function*() {
+      const shell = yield* begin(claude(["manual"]), true)
+      const answer = yield* shell.command()
+      assert.include(answer.text, "Claude tabs")
+      assert.isUndefined(answer.actions)
+    }))
+
+  it.effect("/mode <word> switches directly and posts how it went", () =>
+    Effect.gen(function*() {
+      const fake = claude(["bypass permissions", "auto mode", "manual", "accept edits"])
+      const env = yield* begin(fake)
+      assert.strictEqual((yield* env.command({ mode: "edits" })).text, "⏳ Switching from bypass permissions to accept edits…")
+      yield* TestClock.adjust("10 seconds")
+      const posted = yield* env.take
+      assert.deepStrictEqual([posted.method, posted.params.text], ["message.post", "✅ Now in **accept edits** mode."])
+      assert.strictEqual(fake.now(), "accept edits")
+      assert.strictEqual((yield* env.command({ mode: "edits" })).text, "Already in **accept edits** mode.")
+    }))
+})
+
+describe("prompts typed at the computer (UserPromptSubmit)", () => {
+  const begin = (extra: Parameters<typeof setupWith>[0] = {}) =>
+    Effect.gen(function*() {
+      const env = yield* setupWith(extra)
+      yield* Queue.offer(env.coreEvents, { _tag: "snapshot", seq: 1, terminals: [terminal("t1", { template: "claude", status: { state: "done" } })] })
+      yield* Queue.offer(env.chatEvents, { _tag: "adapter.connected", adapter: "discord", info: { name: "d", version: "0" }, capabilities })
+      yield* Effect.all([env.take, env.take, env.take])
+      const prompt = (text: string) => Queue.offer(env.hooks, { terminal: "t1", event: "UserPromptSubmit", text })
+      const say = (text: string) =>
+        Queue.offer(env.chatEvents, {
+          _tag: "message.received",
+          adapter: "discord",
+          params: { place: { kind: "thread", thread: ThreadId.make("thread-✳️main") }, message: MessageId.make("m9"), text, attachments: [] }
+        })
+      return { ...env, prompt, say }
+    })
+
+  it.effect("a desk prompt is posted in the tab's thread, quoted and silent", () =>
+    Effect.gen(function*() {
+      const env = yield* begin()
+      yield* env.prompt("fix the login\nthen run the tests")
+      const posted = yield* env.take
+      assert.deepStrictEqual([posted.method, posted.params.place, posted.params.text, posted.params.silent], [
+        "message.post",
+        { kind: "thread", thread: "thread-✳️main" },
+        "**🖥 you** ·\n> fix the login\n> then run the tests",
+        true
+      ])
+    }))
+
+  it.effect("what the bridge typed itself is not echoed back, once", () =>
+    Effect.gen(function*() {
+      const env = yield* begin()
+      yield* env.say("run   the tests")
+      yield* Queue.take(env.coreCalls) // terminal.send
+      yield* env.take // 👀
+      yield* env.prompt("run the tests") // whitespace folded
+      yield* Effect.yieldNow
+      assert.strictEqual(yield* Queue.size(env.calls), 0)
+      // Once only: the same text typed again at the desk is the owner's.
+      yield* env.prompt("run the tests")
+      assert.strictEqual((yield* env.take).params.text, "**🖥 you** ·\n> run the tests")
+    }))
+
+  it.effect("mirror = off posts nothing", () =>
+    Effect.gen(function*() {
+      const env = yield* begin({ settings: { ack: "reaction", mirror: "off" } })
+      yield* env.prompt("hello")
+      yield* Effect.yieldNow
+      assert.strictEqual(yield* Queue.size(env.calls), 0)
+    }))
+
+  it("deskPrompt quotes every line and cuts at ~3500 characters", () => {
+    assert.strictEqual(Bridge.deskPrompt("a\n\nb"), "**🖥 you** ·\n> a\n>\n> b")
+    const long = Bridge.deskPrompt("x".repeat(5000))
+    assert.strictEqual(long, `**🖥 you** ·\n> ${"x".repeat(3500)}…`)
   })
 })

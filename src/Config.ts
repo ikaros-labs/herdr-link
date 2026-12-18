@@ -54,6 +54,25 @@ export type Agent = typeof Agent.Type
 
 const Name = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9_-]*$/u))
 
+/**
+ * This machine's defaults. The owner can change them from the chat
+ * (`/settings`); a value set there is kept in `settings.json` and wins over
+ * the one here until it is reset.
+ */
+export const Settings = Schema.Struct({
+  /** How a message the owner sends to an agent is acknowledged: a reply that becomes the turn's progress message, 👀, or nothing. */
+  ack: Schema.optionalKey(Schema.Literals(["message", "reaction", "none"])),
+  /** `--permission-mode` for new Claude tabs; `default` adds no flag (Claude's own settings decide). */
+  claude_mode: Schema.optionalKey(Schema.Literals(["default", "bypassPermissions", "acceptEdits", "manual", "plan", "auto", "dontAsk"])),
+  /** `--model` for new Claude tabs (an alias such as `opus`, or a full name); `default` adds no flag. */
+  claude_model: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,79}$/u))),
+  /** Where new spaces' folders go and where the folder picker starts: `~` or a folder inside it. */
+  folders: Schema.optionalKey(Schema.NonEmptyString),
+  /** Prompts typed into a Claude tab at the computer are shown in its thread (`on`, the default) or not. */
+  mirror: Schema.optionalKey(Schema.Literals(["on", "off"]))
+})
+export type Settings = typeof Settings.Type
+
 export const Config = Schema.Struct({
   /**
    * This computer's name, added to room names ("api · laptop"). Set it when
@@ -66,6 +85,7 @@ export const Config = Schema.Struct({
    * `auto` (the default: `app` when `herdr-app` is on PATH, else `core`).
    */
   layout: Schema.optionalKey(Schema.Literals(["auto", "core", "app"])),
+  settings: Schema.optionalKey(Settings),
   adapters: Schema.Record(Name, AdapterSection),
   agents: Schema.optionalKey(Schema.Record(Name, Agent))
 })

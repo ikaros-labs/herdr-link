@@ -55,7 +55,7 @@ goes in. CI runs on Ubuntu and macOS, and installs the packed tarball once.
         ⇅ JSON-RPC over the hc unix socket          ⇅ herdr-app CLI
  herdr-core (terminals, statuses, send/keys/read/put, events, docs)
         ⇡ one JSON line per agent turn
- shared agent hook (Claude Code / Grok `Stop`, `StopFailure`, `Notification`, `PreToolUse`)
+ shared agent hook (Claude Code / Grok `Stop`, `StopFailure`, `Notification`, `PreToolUse`; Claude Code `UserPromptSubmit`)
 ```
 
 Rule: the bridge core never says "Discord", "channel" or "category". It speaks
@@ -83,12 +83,15 @@ adapters. Each port is an Effect `Context.Service`; tests use fakes.
 - `src/bridge/`: `Bridge.ts` (the router, one loop over core events, chat
   events, hook messages and timers, so its state needs no locks), `Store.ts`
   (id mapping in the core doc `herdr-link`), `Hooks.ts` (the hook socket),
-  `Commands.ts`, `Text.ts` (splitting at `maxText`, code fences balanced).
+  `Commands.ts`, `Text.ts` (splitting at `maxText`, code fences balanced),
+  `Settings.ts` (the machine settings: config `[settings]`, overridden by
+  `settings.json`, read on use), `Modes.ts` (Claude's footer → its permission
+  mode; shift+tab one key per footer read).
 - `src/adapters/discord/main.ts`: the Discord adapter, its own process.
 - `src/adapters/telegram/`: the Telegram adapter (`main.ts`: Bot API through
   `fetch` and long polling, no SDK; `Text.ts`: Markdown → Telegram HTML,
   rich Markdown made safe and split (`richMarkdown`, `splitRich`), command
-  arguments parsed from text, the `/` menu).
+  arguments parsed from text, the `/` menu; `SettingsWizard.ts`: `/settings`).
 - `src/cli/`: the `herdr-link` command (`main.ts` dispatches; `init`,
   `doctor`, `service`, `hooks`, Discord REST for setup, local probes).
 - `docs/`: user docs (configuration, agents, writing an adapter,
@@ -99,7 +102,8 @@ adapters. Each port is an Effect `Context.Service`; tests use fakes.
   (Discord is the built-in adapter, not the product).
 - `src/bridge/LocalState.ts`: `~/.local/state/herdr-link/state.json` (the
   desk switch, written by the CLI and the mod, read on every post) and
-  `status.json` (written by `main.ts` on a change, at least every 30 s).
+  `status.json` (written by `main.ts` on a change, at least every 30 s);
+  `settings.json` beside them (`Settings.ts`, written by `settings.set`).
 - `mod/herdr-link/`: the herdr-app mod (gpui-kit JS, not TypeScript; types in
   `~/.config/herdr-app/*.d.ts`). A kept `window` overlay (shipped layouts
   refuse new blocks), opened by `mod install` with `herdr-app do mod.open`;
@@ -127,8 +131,14 @@ adapters. Each port is an Effect `Context.Service`; tests use fakes.
   the owner's message goes to the replied-to tab, else the one last replied
   to, else the most recently active (`thread.status`). `/tab new|close`,
   `/tabs`, `/exit` (closes the space: `room.deleted`, and the bridge's next
-  sync deletes the topic; confirm only with 2+ tabs) and `/help` (`Help.ts`:
-  menu and help from one list) are the adapter's own, never forwarded;
+  sync deletes the topic; confirm only with 2+ tabs), `/settings` and `/help`
+  (`Help.ts`: menu and help from one list) are the adapter's own, never
+  forwarded; `//x` goes to the agent as `/x`, checked before anything else
+  (Telegram marks no command in it); `/settings` in the DM or General opens
+  `SettingsWizard.ts` (buttons `c:<id>:<action>`, typed values by ForceReply),
+  in a topic it answers with a `?start=settings` link to the DM; text edits of
+  one message wait 3 s since its last (a newer one replaces a waiting one;
+  edits with buttons go at once);
   `/space` and `/tab` alone open a wizard (`Wizard.ts`: a pure state
   machine; one message edited step by step, buttons `w:<id>:<action>` with
   the state in memory, one per chat, 10 min; folders only inside `~`,
@@ -143,8 +153,15 @@ adapters. Each port is an Effect `Context.Service`; tests use fakes.
   thread that is a bare topic id (per-tab topics) is deleted and replaced on
   the first sync.
 - **Owner → agent:** a message in a tab's thread → `terminal.send` to the tab's
-  agent terminal (attachments via `terminal.put` first), then 👀. `blocked` /
-  `finished` errors are answered in the thread.
+  agent terminal (attachments via `terminal.put` first), then the `ack`
+  setting: `message` (default) posts a silent "⏳ on it…" reply that is the
+  turn's progress message (kept as it is until 45 s, then edited like one) and
+  is deleted (`message.delete`; MethodNotFound → edited to the one-liner) when
+  the turn ends (Stop hook, `done`, `blocked`), so the reply or the prompt is
+  a new message that pushes; none if the turn already shows one; one the
+  agent never starts on goes after 60 s. `reaction` = 👀, `none` = nothing; a
+  program that is no agent always gets 👀. `blocked` / `finished` errors are
+  answered in the thread.
 - **Split tabs** (several panes in one tab) share the tab's thread. With more
   than one live pane, the bridge signs each pane's messages ("✳️ claude ·
   …", numbered when two look alike) and routes the owner's message: a reply →
@@ -169,7 +186,9 @@ adapters. Each port is an Effect `Context.Service`; tests use fakes.
   on `PreToolUse`). It is edited, never reposted (edits don't push), at most
   every 15 s and only on a change; `blocked` shows "⏸ waiting for you"; at
   the end it shrinks to "✅ worked 12 min" / "⏹ stopped after 3 min". Quick
-  turns get none. In memory: after a restart a working agent starts a new one.
+  turns get none. With `ack = message` it is deleted at the end instead (and
+  on `blocked`, before the prompt). In memory: after a restart a working agent
+  starts a new one.
 - **Permission prompts** (`blocked` + kind `permission`) → Allow / Allow
   always / Deny buttons for the keys the agent has in config, sent with
   `terminal.keys`; the message is edited to the outcome, or to "answered in
@@ -204,7 +223,24 @@ adapters. Each port is an Effect `Context.Service`; tests use fakes.
   `terminal.kill`). The bot's own creations and deletions are never reported
   back by the adapter.
 - **Commands:** `/screen` (the tab's screen), `/status`, `/space new name
-  folder agent? task?`.
+  folder agent? task?`, `/mode [bypass|edits|manual|plan|auto]` (a Claude tab
+  only: the footer read with `terminal.read`; buttons `mode:<terminal>:<mode>`
+  in the command's reply; a switch forks, presses `shift+tab` once, polls the
+  footer until it changes (2.5 s), and stops on the target, back at the start
+  (not in the cycle: it depends on the start mode), or after 6; no key without
+  a readable footer).
+- **Desk prompts:** the hook's `UserPromptSubmit` (Claude Code only; Grok's
+  hook file lacks it) → `postToTab` silent "**🖥 you** ·" + the prompt
+  quoted, cut at 3500 (`deskPrompt`), unless the bridge typed it: `typed`
+  remembers each `terminal.send` (and a `newTab` / `newSpace` task, any
+  terminal); a prompt with the same folded text within 30 min, or any in that
+  terminal within 10 s, is ours (each entry once). Setting `mirror`. Local
+  slash commands (`/clear`, `/model`) never fire it; `/init` does.
+- **Settings** (`/settings`): `ack`, `mirror`, `claude_mode`, `claude_model`, `folders`
+  (`Settings.ts`; `settings.get` / `settings.set`). Claude agents (program or
+  template `claude`) get `--permission-mode` / `--model` unless their argv has
+  them (or `--dangerously-skip-permissions`); `defaultFolder` and the wizard's
+  picker use `folders` (the picker never goes above it).
 - **DM = control room:** a dashboard message edited at most every 10 s (edits
   don't push; reposted only when the edit says NotFound; `dashboard = false`
   in an adapter's section turns it off, editing the last one to say so once)
@@ -228,12 +264,14 @@ notifications; stderr is the adapter's log. Exported for adapter authors as
   connects and answers with name, version, capabilities), `room.ensure`,
   `room.delete`, `thread.ensure` (create, or reuse by id: move, rename),
   `thread.delete`, `message.post` (text, files, actions), `message.edit`,
-  `react`, `ask` (returns at once; the answer comes as `action.pressed`,
+  `message.delete` (MethodNotFound if the platform can't), `react`, `ask` (returns at once; the answer comes as `action.pressed`,
   button or reaction).
 - Adapter → bridge: `thread.created` (`agent?`, `task?`: a program starts a
   tab at once), `thread.deleted`, `room.deleted` (closes the space),
   `message.received`, `reaction.added`, `action.pressed` (notifications),
-  `command.invoked` (request; the result is the reply), `space.create`
+  `command.invoked` (request; the result is the reply, `actions?` its
+  buttons), `settings.get` / `settings.set` (requests: the machine settings
+  with their source and choices), `space.create`
   (request: the space, its room and first thread linked before the layout
   change lands, like `startTab`).
 - Bridge → adapter notification `thread.status` (`thread`, `terminal`,
@@ -254,13 +292,22 @@ notifications; stderr is the adapter's log. Exported for adapter authors as
 run <path>`), written by `herdr-link init`, decoded with Effect Schema,
 unknown keys rejected. Secrets live in `~/.config/herdr-link/.env` (0600) or a
 checkout's `.env`, never in the TOML. See
-`config.example.toml`. Bridge keys of an adapter section: `command`, `env`,
+`config.example.toml`. `[settings]`: the machine settings' defaults. Bridge keys of an adapter section: `command`, `env`,
 `enabled` (false: not started), `dashboard` (false: no DM dashboard); the
 rest goes to the adapter in `hello`. Agent keys verified live:
 
 - Claude Code 2.1.316: `1` Yes, `2` Yes and don't ask again, `3` auto mode,
   `4` No, `esc` cancels (= No; status goes `idle`, not `done`). A new folder
   first shows a trust dialog without a herdr status.
+- Claude Code 2.1.352 modes (footer): "⏵⏵ bypass permissions on (shift+tab to
+  cycle)", "⏵⏵ auto mode on", "⏸ manual mode on · ? for shortcuts", "⏵⏵ accept
+  edits on", "⏸ plan mode on". shift+tab (`terminal.keys` `shift+tab`) cycles
+  bypass → auto → manual → accept edits when started in bypass (no plan:
+  `/plan`), plan → auto → manual → accept edits when started in plan.
+  `--permission-mode` takes acceptEdits, auto, bypassPermissions, manual,
+  dontAsk, plan; `--model` an alias (fable, opus, sonnet) or a full name. With
+  bypass as the default, a first plain `claude` may ask once whether auto mode
+  should become the default (esc keeps bypass).
 - Claude Code 2.1.317 AskUserQuestion: a tab bar (questions, Submit) when
   there are several; `1`..`n` pick (single select, moves on) or toggle (multi
   select, cursor stays), `n+1` "Type something" (single: cursor there, typed
@@ -332,6 +379,9 @@ rest goes to the adapter in `hello`. Agent keys verified live:
   reads only the transcript's last 256 KB (transcripts reach tens of MB) and
   waits at most 0.5 s for the bridge. In a Claude Code transcript the text
   between actions is its own `assistant` line, written before the `tool_use`.
+- `UserPromptSubmit` (Claude Code 2.1.352): `prompt`, at submit time (a prompt
+  queued during a turn fires when queued); waits for the hook, whose stdout
+  would be added to the prompt, so the hook prints nothing and waits 0.5 s.
 
 ## Stack
 

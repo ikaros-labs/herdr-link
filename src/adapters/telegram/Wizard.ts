@@ -8,7 +8,9 @@
  * Buttons carry `w:<id>:<action>` (well under Telegram's 64 bytes); which
  * folder or space a button means is kept here, by its index on the page.
  * Folders: never the home folder itself, nothing outside it (symlinks
- * resolved), no hidden ones.
+ * resolved), no hidden ones. The picker starts at the root (the `folders`
+ * setting, home by default) and never goes above it; "🆕 New folder…" makes
+ * one right in it.
  */
 import { existsSync, readdirSync, realpathSync, statSync } from "node:fs"
 import { basename, join, relative, sep } from "node:path"
@@ -78,6 +80,8 @@ export interface Space {
 /** What the wizard sees of the world when it acts. */
 export interface Context {
   readonly home: string
+  /** Where the picker starts and new folders go: home, or a folder inside it. Default: home. */
+  readonly root?: string
   readonly spaces: ReadonlyArray<Space>
   /** A link to a topic, or undefined. */
   readonly link: (topic: string) => string | undefined
@@ -148,8 +152,12 @@ const button = (wizard: Wizard, action: string, label: string, style?: Action["s
   ...(style === undefined ? {} : { style })
 })
 
-/** Where "🆕 New folder…" puts a typed folder name: right in home. */
-export const newFolderIn = (home: string) => realpathSync(home)
+/** Where "🆕 New folder…" puts a typed folder name: right in the root (home by default). */
+export const newFolderIn = (home: string, root?: string) => {
+  const inside = root === undefined ? undefined : insideHome(root, home, true)
+  return inside ?? realpathSync(home)
+}
+const rootOf = (ctx: Context) => newFolderIn(ctx.home, ctx.root)
 
 /**
  * A space's name for a folder: its own (sanitized), or with `-2`, `-3`… when a
@@ -224,7 +232,7 @@ export const view = (wizard: Wizard, ctx: Context): View => {
       }
     }
     case "newFolder":
-      return { text: `➕ **New space** · new folder in \`${where(newFolderIn(ctx.home), ctx.home)}\``, actions: [button(wizard, "new", "⬅ Back"), cancel] }
+      return { text: `➕ **New space** · new folder in \`${where(rootOf(ctx), ctx.home)}\``, actions: [button(wizard, "new", "⬅ Back"), cancel] }
     case "name":
       return {
         text: `➕ **New space** · \`${where(step.folder, ctx.home)}\``,
@@ -232,6 +240,7 @@ export const view = (wizard: Wizard, ctx: Context): View => {
       }
     case "folder": {
       const atHome = insideHome(step.dir, ctx.home) === undefined
+      const atRoot = insideHome(step.dir, ctx.home, true) === rootOf(ctx)
       const pages = Math.max(1, Math.ceil(listFolders(step.dir, ctx.home).length / perPage))
       return {
         text: `➕ **New space**: which folder?\n📂 \`${shown(step.dir, ctx.home)}\`${step.entries.length === 0 ? " (no folders inside)" : ""}`,
@@ -240,7 +249,8 @@ export const view = (wizard: Wizard, ctx: Context): View => {
           ...step.entries.map((path, index) => button(wizard, `o${index}`, `📁 ${path.split(sep).at(-1)!}`)),
           ...(step.page > 0 ? [button(wizard, "p-", "◀")] : []),
           ...(step.page < pages - 1 ? [button(wizard, "p+", "▶")] : []),
-          ...(atHome ? [] : [button(wizard, "use", "✅ Use this folder", "success"), button(wizard, "up", "⬆ Up")]),
+          ...(atHome ? [] : [button(wizard, "use", "✅ Use this folder", "success")]),
+          ...(atRoot ? [] : [button(wizard, "up", "⬆ Up")]),
           cancel
         ]
       }
@@ -365,7 +375,7 @@ export const press = (wizard: Wizard, action: string, ctx: Context): Outcome => 
   if (action === "menu") return go(wizard, { kind: "menu" })
   switch (step.kind) {
     case "menu":
-      if (action === "new") return go(wizard, folderStep(ctx.home, 0, ctx.home))
+      if (action === "new") return go(wizard, folderStep(rootOf(ctx), 0, ctx.home))
       if (action === "close") return go(wizard, closeStep(0, ctx))
       if (action === "list") return go(wizard, { kind: "list" })
       if (action === "closehere" && wizard.here !== undefined) {
@@ -380,8 +390,11 @@ export const press = (wizard: Wizard, action: string, ctx: Context): Outcome => 
       if (action === "nf") return go(wizard, { kind: "newFolder" }, { kind: "ask", prompt: "Name of the new folder?" })
       if (action === "p-" || action === "p+") return go(wizard, folderStep(step.dir, step.page + (action === "p+" ? 1 : -1), ctx.home))
       if (action === "up") {
+        // Never above the root.
+        const root = rootOf(ctx)
         const parent = insideHome(join(step.dir, ".."), ctx.home, true)
-        return parent === undefined ? { wizard } : go(wizard, folderStep(parent, 0, ctx.home))
+        const fine = parent !== undefined && (parent === root || parent.startsWith(root + sep))
+        return fine ? go(wizard, folderStep(parent, 0, ctx.home)) : { wizard }
       }
       if (action === "use") {
         const folder = insideHome(step.dir, ctx.home)
@@ -395,10 +408,10 @@ export const press = (wizard: Wizard, action: string, ctx: Context): Outcome => 
       break
     }
     case "newFolder":
-      if (action === "new") return go(wizard, folderStep(ctx.home, 0, ctx.home))
+      if (action === "new") return go(wizard, folderStep(rootOf(ctx), 0, ctx.home))
       break
     case "name":
-      if (action === "new") return go(wizard, folderStep(ctx.home, 0, ctx.home))
+      if (action === "new") return go(wizard, folderStep(rootOf(ctx), 0, ctx.home))
       if (action === "un") return create(wizard, step.suggested, step.folder, step.make)
       break
     case "close": {
@@ -457,10 +470,10 @@ export const typed = (wizard: Wizard, text: string, ctx: Context): Outcome => {
     const name = folderName(text)
     if (name === "") return go(wizard, step, { kind: "ask", prompt: "That has no letters or digits; another?" })
     if (step.kind === "newFolder") {
-      // ~/<name>: an existing folder is used as it is; a file of that name is no folder.
-      const folder = join(newFolderIn(ctx.home), name)
+      // <root>/<name>: an existing folder is used as it is; a file of that name is no folder.
+      const folder = join(rootOf(ctx), name)
       if (existsSync(folder) && insideHome(folder, ctx.home) === undefined) {
-        return go(wizard, step, { kind: "ask", prompt: `~/${name} is not a folder; another name?` })
+        return go(wizard, step, { kind: "ask", prompt: `${where(folder, ctx.home)} is not a folder; another name?` })
       }
       return go(wizard, nameStep(folder, !existsSync(folder), ctx), askName)
     }

@@ -10,6 +10,34 @@ change the config or the chat protocol). Where it's heading:
 
 ### Added
 
+- `/mode` in a tab: the tab's Claude permission mode, read from Claude
+  Code's footer, with **Bypass**, **Accept edits**, **Manual** and **Plan**
+  buttons (`/mode manual` switches straight away). A switch presses shift+tab
+  one key at a time, reading the footer after each, until it shows the chosen
+  mode, and stops where it started when the mode is not in the tab's cycle
+  (plan, in a bypass-started Claude). Never types text; a footer it can't
+  read gets an answer and no keys ([agents](docs/agents.md#claude-codes-permission-mode)).
+- Machine settings: `[settings]` in the config (`ack`, `mirror`, `claude_mode`,
+  `claude_model`, `folders`), changed from the chat with `/settings`
+  (Telegram: buttons in the private chat or General; in a topic it points to
+  `/mode` and the private chat). A change is kept in `settings.json`, applies
+  at once and wins until **Reset to config**; each value says where it comes
+  from. New Claude tabs get `--permission-mode` / `--model` from them; new
+  spaces' folders and the folder picker start at `folders`
+  ([configuration](docs/configuration.md#settings)).
+- Desk prompts: a prompt typed into a Claude tab at the computer shows in
+  the tab's thread, quoted under **🖥 you** and silent, before the turn's
+  progress and reply; what herdr-link typed itself is not repeated.
+  `mirror = "off"` (or `/settings`) turns it off. It comes through a new hook
+  event, `UserPromptSubmit`: run `herdr-link hooks install` (or `doctor
+  --fix`) and restart running Claude sessions
+  ([agents](docs/agents.md#desk-prompts)).
+- Telegram: a message starting with `//` goes to the agent with one slash
+  less (`//exit` → `/exit`, `//help` → `/help`), since the bot keeps `/exit`,
+  `/help`… for itself.
+- Chat protocol: `message.delete`; `settings.get` / `settings.set`; a
+  command's reply may carry `actions` (buttons).
+
 - No herdr-app needed: `layout = "core"` makes and closes spaces and tabs
   with herdr-core alone (the `herdr-app` document and `terminal.run`), for a
   machine without the app window. The default `auto` uses the app when
@@ -26,6 +54,15 @@ change the config or the chat protocol). Where it's heading:
   adapter at another Bot API server, such as a local double for tests.
 
 ### Changed
+
+- Your message to an agent is acknowledged with a silent "⏳ on it…" reply
+  instead of 👀 (`ack = "message"`, the new default). It becomes the turn's
+  progress message, edited as the turn goes, and is deleted when the turn
+  ends: the reply, or a permission or question prompt, then comes as a new
+  message, so it pushes. One progress message per turn whatever the mode;
+  `ack = "reaction"` keeps 👀, `none` posts nothing until the reply.
+- Telegram: text edits of one message at most every 3 s (a newer one
+  replaces one that waits); edits that change buttons go at once.
 
 - Telegram: one topic per herdr space instead of one per tab. A tab's
   messages start with its name in bold; replying to one talks to that tab, a

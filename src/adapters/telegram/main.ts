@@ -19,6 +19,11 @@
  * topics every minute and reports the deleted ones (the space closes).
  * Closing a space's topic asks first, then closes the space.
  *
+ * A message starting with `//` goes to the agent with one slash less
+ * (`//exit` → `/exit`): the bot keeps `/exit`, `/help`… for itself.
+ * `/settings` (private chat, General) shows and changes this machine's
+ * settings; in a topic it points to `/mode` and the private chat.
+ *
  * Talks to the Bot API with fetch and long polling; no SDK.
  */
 import { NodeRuntime } from "@effect/platform-node"
@@ -30,6 +35,7 @@ import { basename } from "node:path"
 import {
   type Action,
   ActionId,
+  type Setting,
   type AgentInfo,
   type Attachment,
   type CommandSpec,
@@ -46,6 +52,7 @@ import { helpText, menuOf } from "./Help.ts"
 import { chunk } from "../../bridge/Text.ts"
 import { buttonRows, parseCommand, richLabelled, richMarkdown, splitRich, toHtml, withoutBotName } from "./Text.ts"
 import { exitHint, exitPlan, isTab, labelled, ownCommand, topicOf, Topics } from "./Topics.ts"
+import * as SettingsWizard from "./SettingsWizard.ts"
 import * as Wizard from "./Wizard.ts"
 
 StdioTransport.guardStdout()
@@ -74,6 +81,12 @@ const topicGone = /TOPIC_ID_INVALID|TOPIC_DELETED|thread not found/i
 const newTopicGrace = 2000
 /** Buttons the adapter answers itself (closing a tab or a space). */
 const ownAction = "tg:"
+/**
+ * Text edits of one message at most this often (a turn's progress line);
+ * one asked for sooner waits, and a newer one replaces it. Edits that change
+ * buttons (a prompt answered) go at once.
+ */
+const editSpacing = 3000
 
 /** Bots download files up to 20 MB. */
 const maxDownload = 20 * 1024 * 1024
@@ -132,7 +145,7 @@ const api = async <A>(method: string, params: Record<string, unknown> | FormData
 }
 
 const isNotFound = (error: TelegramError) =>
-  /thread not found|TOPIC_ID_INVALID|TOPIC_DELETED|message to edit not found|message not found|MESSAGE_ID_INVALID|chat not found/i
+  /thread not found|TOPIC_ID_INVALID|TOPIC_DELETED|message to edit not found|message to delete not found|message not found|MESSAGE_ID_INVALID|chat not found/i
     .test(error.description)
 
 const toRpcError = (error: unknown): Peer.RpcError => {
@@ -225,11 +238,23 @@ interface OpenWizard {
   readonly base: Record<string, unknown>
   readonly message: number
   prompt?: number
+  /** Where the folder picker starts (the `folders` setting), read when it opened. */
+  readonly root?: string
 }
 const wizards = new Map<string, OpenWizard>()
 let nextWizard = 1
 const wizardAction = /^w:(\w+):(\w+[+-]?)$/
 const chatKey = (message: TgMessage) => `${message.chat.id}:${message.is_topic_message === true ? (message.message_thread_id ?? "") : ""}`
+
+/** Open `/settings` screens, one per chat, in memory. */
+interface OpenSettings {
+  state: SettingsWizard.State
+  readonly base: Record<string, unknown>
+  readonly message: number
+  prompt?: number
+}
+const settingsOpen = new Map<string, OpenSettings>()
+const settingsAction = /^c:(\w+):(\w+)$/
 
 /** Short callback keys for action ids over Telegram's 64 bytes (in memory). */
 const longActions = new Map<string, string>()
@@ -306,6 +331,22 @@ const htmlFit = (text: string) => {
   return `${text.slice(0, maxHtmlText - 1)}…`
 }
 
+/** Per message: when it was last edited, and a counter that makes a waiting edit give way to a newer one. */
+const lastEdit = new Map<number, number>()
+const editTurn = new Map<number, number>()
+const nextEditTurn = (id: number) => {
+  const turn = (editTurn.get(id) ?? 0) + 1
+  editTurn.delete(id)
+  editTurn.set(id, turn)
+  if (editTurn.size > 2000) editTurn.delete(editTurn.keys().next().value!)
+  return turn
+}
+const edited = (id: number) => {
+  lastEdit.delete(id)
+  lastEdit.set(id, Date.now())
+  if (lastEdit.size > 2000) lastEdit.delete(lastEdit.keys().next().value!)
+}
+
 /** Messages sent as rich messages (edited as such), in memory; the oldest forgotten past 2000. */
 const richSent = new Set<number>()
 const rememberRich = (id: number) => {
@@ -378,6 +419,25 @@ const edit = (
     )
   return run.pipe(Effect.catchIf(notModified, () => Effect.void), Effect.asVoid)
 }
+
+/** One edit of a message the adapter posted: rich if it went out rich (plain if Telegram refuses), else HTML. */
+const editMessage = (place: Place, message: string, text: string | undefined, actions: ReadonlyArray<Action> | undefined) =>
+  Effect.gen(function*() {
+    const s = yield* current()
+    const base = { chat_id: target(s, place).chat_id, message_id: Number(message) }
+    if (text !== undefined && richSent.has(Number(message))) {
+      // Sent rich, edited rich (a status line with the agent's notes); plain if Telegram refuses.
+      const markup = actions === undefined ? {} : { reply_markup: keyboard(actions) }
+      const notModified = (error: Peer.RpcError) => /message is not modified/i.test(error.message)
+      const rich = yield* telegram("editMessageText", { ...base, ...markup, rich_message: { markdown: splitRich(richOf(place, text))[0]! } }).pipe(
+        Effect.catchIf(notModified, () => Effect.void),
+        Effect.result
+      )
+      if (rich._tag === "Success") return
+      yield* Effect.logWarning(`rich editMessageText refused (${rich.failure.message}); editing it as plain text`)
+    }
+    yield* edit(base, text === undefined ? undefined : htmlFit(said(place, text)), actions)
+  })
 
 const handlers = (): Peer.Handlers<typeof BridgeToAdapter> => ({
   hello: ({ config, commands, agents }) =>
@@ -544,20 +604,29 @@ const handlers = (): Peer.Handlers<typeof BridgeToAdapter> => ({
 
   "message.edit": ({ place, message, text, actions }) =>
     Effect.gen(function*() {
-      const s = yield* current()
-      const base = { chat_id: target(s, place).chat_id, message_id: Number(message) }
-      if (text !== undefined && richSent.has(Number(message))) {
-        // Sent rich, edited rich (a status line with the agent's notes); plain if Telegram refuses.
-        const markup = actions === undefined ? {} : { reply_markup: keyboard(actions) }
-        const notModified = (error: Peer.RpcError) => /message is not modified/i.test(error.message)
-        const rich = yield* telegram("editMessageText", { ...base, ...markup, rich_message: { markdown: splitRich(richOf(place, text))[0]! } }).pipe(
-          Effect.catchIf(notModified, () => Effect.void),
-          Effect.result
-        )
-        if (rich._tag === "Success") return {}
-        yield* Effect.logWarning(`rich editMessageText refused (${rich.failure.message}); editing it as plain text`)
+      const id = Number(message)
+      const turn = nextEditTurn(id)
+      const wait = actions !== undefined ? 0 : (lastEdit.get(id) ?? 0) + editSpacing - Date.now()
+      // The slot is taken when the edit starts: edits that come together (requests run concurrently) queue behind it.
+      const run = Effect.sync(() => edited(id)).pipe(Effect.andThen(editMessage(place, message, text, actions)))
+      if (wait <= 0) {
+        yield* run
+        return {}
       }
-      yield* edit(base, text === undefined ? undefined : htmlFit(said(place, text)), actions)
+      // Later, unless a newer edit or a delete came meanwhile; the bridge does not wait for it.
+      yield* Effect.sleep(wait).pipe(
+        Effect.andThen(Effect.suspend(() => (editTurn.get(id) === turn ? run : Effect.void))),
+        Effect.catchCause((cause) => Effect.logWarning(`a delayed edit failed: ${String(cause)}`)),
+        Effect.forkDetach
+      )
+      return {}
+    }),
+
+  "message.delete": ({ place, message }) =>
+    Effect.gen(function*() {
+      const s = yield* current()
+      nextEditTurn(Number(message)) // a waiting edit of it is dropped
+      yield* telegram("deleteMessage", { chat_id: target(s, place).chat_id, message_id: Number(message) })
       return {}
     }),
 
@@ -638,13 +707,25 @@ const run = Effect.gen(function*() {
     handlers
   })
 
-  const replyIn = (s: Session, topic: string, to: number, text: string, actions?: ReadonlyArray<Action>) =>
+  const replyIn = (s: Session, topic: string, to: number, text: string, actions?: ReadonlyArray<Action>, links?: ReadonlyArray<Wizard.Link>) =>
     sendText({
       chat_id: s.config.group,
       message_thread_id: Number(topic),
       reply_parameters: { message_id: to, allow_sending_without_reply: true },
-      ...(actions === undefined ? {} : { reply_markup: keyboard(actions) })
+      ...(actions === undefined && links === undefined ? {} : { reply_markup: keyboard(actions ?? [], links) })
     }, text).pipe(Effect.asVoid)
+
+  /** The machine's settings, from the bridge; none if it cannot say (an older bridge). */
+  const settingsNow = peer.request("settings.get", {}).pipe(
+    Effect.map((answer): ReadonlyArray<Setting> => answer.settings),
+    Effect.catch((error) => Effect.logWarning(`settings.get: ${error.message}`).pipe(Effect.as([] as ReadonlyArray<Setting>)))
+  )
+  const settingOf = (key: string) => settingsNow.pipe(Effect.map((all) => all.find((one) => one.key === key)?.value))
+
+  /** The folder picker's start (the `folders` setting) as a real path inside home, else home. */
+  const foldersRoot = settingOf("folders").pipe(
+    Effect.map((value) => value === undefined ? undefined : Wizard.insideHome(value.replace(/^~(?=\/|$)/, homedir()), homedir(), true))
+  )
 
   /** The owner made a topic: a new space named after it, with one agent tab; what they write meanwhile is its task. */
   const topicCreated = (s: Session, topic: string, name: string) =>
@@ -700,8 +781,9 @@ const run = Effect.gen(function*() {
 
   // Wizards
 
-  const wizardContext = (s: Session): Wizard.Context => ({
+  const wizardContext = (s: Session, root?: string): Wizard.Context => ({
     home: homedir(),
+    ...(root === undefined ? {} : { root }),
     now: Date.now(),
     spaces: [...topics.rooms].map(([topic, name]) => ({
       topic,
@@ -713,7 +795,7 @@ const run = Effect.gen(function*() {
   })
 
   const showWizard = (s: Session, open: OpenWizard) => {
-    const shown = Wizard.view(open.wizard, wizardContext(s))
+    const shown = Wizard.view(open.wizard, wizardContext(s, open.root))
     return edit({ chat_id: open.base.chat_id, message_id: open.message }, shown.text, shown.actions, shown.links)
   }
 
@@ -743,9 +825,10 @@ const run = Effect.gen(function*() {
         chat_id: message.chat.id,
         ...(message.is_topic_message === true && message.message_thread_id !== undefined ? { message_thread_id: message.message_thread_id } : {})
       }
-      const shown = Wizard.view(wizard, wizardContext(s))
+      const root = yield* foldersRoot
+      const shown = Wizard.view(wizard, wizardContext(s, root))
       const sent = yield* sendText({ ...base, reply_markup: keyboard(shown.actions, shown.links) }, shown.text)
-      wizards.set(key, { wizard, base, message: sent.message_id })
+      wizards.set(key, { wizard, base, message: sent.message_id, ...(root === undefined ? {} : { root }) })
     })
 
   /** Applies a wizard's step: shows it, then carries out its effect. */
@@ -810,7 +893,7 @@ const run = Effect.gen(function*() {
         // A wizard that is over (expired, replaced, or before a restart): its buttons go.
         return yield* edit({ chat_id: message.chat.id, message_id: message.message_id }, "⌛ This expired; send /space again.", [])
       }
-      yield* advance(s, key, open, Wizard.press(open.wizard, action, wizardContext(s)))
+      yield* advance(s, key, open, Wizard.press(open.wizard, action, wizardContext(s, open.root)))
     })
 
   /** The owner's message, when a wizard in its chat waits for a typed answer: true if it took it. */
@@ -828,10 +911,105 @@ const run = Effect.gen(function*() {
         yield* forgetWizard(key, open)
         return false
       }
-      yield* advance(s, key, open, Wizard.typed(open.wizard, text, wizardContext(s)))
+      yield* advance(s, key, open, Wizard.typed(open.wizard, text, wizardContext(s, open.root)))
       yield* telegram("deleteMessage", { chat_id: message.chat.id, message_id: message.message_id }).pipe(Effect.ignore)
       return true
     })
+
+  // /settings
+
+  const showSettings = (open: OpenSettings) => {
+    const shown = SettingsWizard.view(open.state)
+    return edit({ chat_id: open.base.chat_id, message_id: open.message }, shown.text, shown.actions)
+  }
+
+  const dropSettingsPrompt = (open: OpenSettings) =>
+    Effect.gen(function*() {
+      if (open.prompt === undefined) return
+      yield* telegram("deleteMessage", { chat_id: open.base.chat_id, message_id: open.prompt }).pipe(Effect.ignore)
+      delete open.prompt
+    })
+
+  /** `/settings` in the private chat or General: one message, edited step by step. */
+  const startSettings = (message: TgMessage) =>
+    Effect.gen(function*() {
+      const key = chatKey(message)
+      const old = settingsOpen.get(key)
+      if (old !== undefined) {
+        settingsOpen.delete(key)
+        yield* dropSettingsPrompt(old)
+        old.state = { ...old.state, step: { kind: "closed" } }
+        yield* showSettings(old).pipe(Effect.ignore)
+      }
+      const settings = yield* settingsNow
+      if (settings.length === 0) {
+        return yield* sendText({ chat_id: message.chat.id }, "⚠️ The bridge did not send its settings; is it up to date?").pipe(Effect.asVoid)
+      }
+      const state = SettingsWizard.start((nextWizard++).toString(36), Date.now(), settings)
+      const base: Record<string, unknown> = { chat_id: message.chat.id }
+      const shown = SettingsWizard.view(state)
+      const sent = yield* sendText({ ...base, reply_markup: keyboard(shown.actions) }, shown.text)
+      settingsOpen.set(key, { state, base, message: sent.message_id })
+    })
+
+  /** Shows a step, then asks for a typed value or sends a change to the bridge. */
+  const advanceSettings = (key: string, open: OpenSettings, outcome: SettingsWizard.Outcome) =>
+    Effect.gen(function*() {
+      open.state = outcome.state
+      const effect = outcome.effect
+      if (effect?.kind !== "ask") yield* dropSettingsPrompt(open)
+      if (effect?.kind === "set") {
+        const answer = yield* peer.request("settings.set", { key: effect.key, ...(effect.value === undefined ? {} : { value: effect.value }) }).pipe(
+          Effect.map((result) => ({ settings: result.settings })),
+          Effect.catch((error) => Effect.succeed({ problem: error.message }))
+        )
+        open.state = SettingsWizard.applied(open.state, effect.key, answer)
+      }
+      yield* showSettings(open)
+      if (effect?.kind === "ask") {
+        yield* dropSettingsPrompt(open)
+        const prompt = yield* telegram<TgMessage>("sendMessage", {
+          ...open.base,
+          text: effect.prompt,
+          reply_markup: { force_reply: true, selective: true, input_field_placeholder: effect.prompt.slice(0, 64) }
+        })
+        open.prompt = prompt.message_id
+      }
+      if (SettingsWizard.finished(open.state.step) && settingsOpen.get(key) === open) settingsOpen.delete(key)
+    })
+
+  const settingsPressed = (message: TgMessage, data: string) =>
+    Effect.gen(function*() {
+      const [, id = "", action = ""] = settingsAction.exec(data) ?? []
+      const key = chatKey(message)
+      const open = settingsOpen.get(key)
+      if (open === undefined || open.state.id !== id || open.message !== message.message_id) {
+        return yield* edit({ chat_id: message.chat.id, message_id: message.message_id }, "⌛ This expired; send /settings again.", [])
+      }
+      yield* advanceSettings(key, open, SettingsWizard.press(open.state, action, Date.now()))
+    })
+
+  /** A typed value for /settings: true if it took the message. */
+  const settingsTyped = (message: TgMessage, text: string) =>
+    Effect.gen(function*() {
+      const key = chatKey(message)
+      const open = settingsOpen.get(key)
+      if (open === undefined || !SettingsWizard.waitsForText(open.state)) return false
+      yield* advanceSettings(key, open, SettingsWizard.typed(open.state, text, Date.now()))
+      yield* telegram("deleteMessage", { chat_id: message.chat.id, message_id: message.message_id }).pipe(Effect.ignore)
+      return true
+    })
+
+  /** `/settings` inside a topic: the tab's mode is `/mode`; the machine's settings live in the private chat. */
+  const settingsHint = (s: Session, topic: string, to: number) =>
+    replyIn(
+      s,
+      topic,
+      to,
+      "Here, `/mode` shows and switches this tab's Claude mode. This machine's settings (acknowledgement, mode and model of new Claude tabs, folders) are in the private chat:",
+      [],
+      s.me.username === undefined ? [] : [{ label: "⚙️ Open settings", url: `https://t.me/${s.me.username}?start=settings` }]
+    )
 
   /** `/tab new [name] [task]`, `/tab close`, `/tabs` in a space's topic; `/tab` alone opens the wizard. */
   const tabCommand = (s: Session, topic: string, message: TgMessage, command: string, sub: string, rest: string) =>
@@ -946,6 +1124,7 @@ const run = Effect.gen(function*() {
         sendText({ chat_id: s.config.group, reply_parameters: { message_id: message.message_id, allow_sending_without_reply: true } }, answer).pipe(
           Effect.asVoid
         )
+      if (own?.name === "settings") return yield* startSettings(message)
       if (own !== undefined) {
         return yield* reply(own.name === "help" ? helpText(s.commands, "elsewhere") : own.name === "exit" ? exitHint : "Use /tab inside a space's topic.")
       }
@@ -954,10 +1133,13 @@ const run = Effect.gen(function*() {
       if (parsed._tag === "usage") return yield* reply(parsed.text)
       if (parsed._tag !== "command") return
       const answer = yield* peer.request("command.invoked", { place: { kind: "direct" }, command: parsed.command, args: parsed.args }).pipe(
-        Effect.map((result) => result.text),
-        Effect.catch((error) => Effect.succeed(`⚠️ ${error.message}`))
+        Effect.catch((error) => Effect.succeed({ text: `⚠️ ${error.message}` }))
       )
-      yield* reply(answer)
+      yield* sendText({
+        chat_id: s.config.group,
+        reply_parameters: { message_id: message.message_id, allow_sending_without_reply: true },
+        ...("actions" in answer && answer.actions !== undefined ? { reply_markup: keyboard(answer.actions) } : {})
+      }, answer.text)
     })
 
   const onMessage = (s: Session, message: TgMessage) =>
@@ -973,23 +1155,37 @@ const run = Effect.gen(function*() {
         }
         if (message.forum_topic_closed !== undefined) return yield* topicClosed(s, topicId)
       }
-      const isCommand = message.text !== undefined && message.entities?.[0]?.type === "bot_command" && message.entities[0].offset === 0
+      // `//exit` → `/exit` for the agent, before anything else looks at it (Telegram marks no command in it).
+      const passthrough = message.text !== undefined && /^\/\/[^/\s]/.test(message.text)
+      const isCommand = !passthrough && message.text !== undefined && message.entities?.[0]?.type === "bot_command" &&
+        message.entities[0].offset === 0
       // `/x@this_bot` is `/x`; a command for another bot is not ours (nor its agents').
       const bare = isCommand ? withoutBotName(message.text!, s.me.username ?? "") : undefined
       if (isCommand && bare === undefined) return
-      const text = bare ?? message.text ?? message.caption ?? ""
+      const text = passthrough ? message.text!.slice(1) : (bare ?? message.text ?? message.caption ?? "")
       const own = isCommand ? ownCommand(text, s.me.username ?? "") : undefined
-      // A wizard's typed answer (its name, its task): never a command, never forwarded.
-      if (!isCommand && message.text !== undefined && (yield* wizardTyped(s, message, text))) return
+      // A wizard's typed answer (its name, a setting): never a command, never forwarded.
+      if (!isCommand && !passthrough && message.text !== undefined) {
+        if (yield* wizardTyped(s, message, text)) return
+        if (!inGroup || message.is_topic_message !== true) {
+          if (yield* settingsTyped(message, text)) return
+        }
+      }
       if (inGroup && isCommand && message.is_topic_message !== true) return yield* generalCommand(s, message, text, own)
       const where = whereOf(s, message)
       if (where === undefined) return
+      // 👀 only when the `ack` setting asks for reactions (its other modes start from the agent's turn).
       const seen = () =>
-        telegram("setMessageReaction", {
-          chat_id: s.config.group,
-          message_id: message.message_id,
-          reaction: [{ type: "emoji", emoji: "👀" }]
-        }).pipe(Effect.ignore)
+        settingOf("ack").pipe(
+          Effect.flatMap((ack) =>
+            ack !== "reaction" ? Effect.void : telegram("setMessageReaction", {
+              chat_id: s.config.group,
+              message_id: message.message_id,
+              reaction: [{ type: "emoji", emoji: "👀" }]
+            })
+          ),
+          Effect.ignore
+        )
 
       const early = where.kind === "topic" ? newTopics.get(where.topic) : undefined
       if (early !== undefined && !isCommand) {
@@ -999,6 +1195,7 @@ const run = Effect.gen(function*() {
       }
       if (own !== undefined) {
         // Never forwarded to an agent.
+        if (own.name === "settings") return where.kind === "direct" ? yield* startSettings(message) : yield* settingsHint(s, where.topic, message.message_id)
         if (where.kind === "direct") {
           const hint = own.name === "help" ? helpText(s.commands, "elsewhere") : own.name === "exit" ? exitHint : "Use /tab inside a space's topic."
           return yield* sendText({ chat_id: s.config.owner, reply_parameters: { message_id: message.message_id, allow_sending_without_reply: true } }, hint).pipe(Effect.asVoid)
@@ -1039,11 +1236,17 @@ const run = Effect.gen(function*() {
         if (parsed._tag === "command") {
           yield* telegram("sendChatAction", { ...target(s, place), action: "typing" }).pipe(Effect.ignore)
           const answer = yield* peer.request("command.invoked", { place, command: parsed.command, args: parsed.args }).pipe(
-            Effect.map((result) => result.text),
-            Effect.catch((error) => Effect.succeed(`⚠️ ${error.message}`))
+            Effect.catch((error) => Effect.succeed({ text: `⚠️ ${error.message}` }))
           )
-          return yield* reply(answer).pipe(Effect.asVoid)
+          const actions = "actions" in answer ? answer.actions : undefined
+          return yield* sendText({
+            ...target(s, place),
+            reply_parameters: { message_id: message.message_id, allow_sending_without_reply: true },
+            ...(actions === undefined ? {} : { reply_markup: keyboard(actions) })
+          }, answer.text).pipe(Effect.asVoid)
         }
+        // The "⚙️ Open settings" link from a topic arrives as `/start settings`.
+        if (place.kind === "direct" && /^\/start\s+settings\b/i.test(text)) return yield* startSettings(message)
         // /start (and any other word) in the private chat: what you can do here.
         if (place.kind === "direct") return yield* reply(helpText(s.commands, "elsewhere")).pipe(Effect.asVoid)
       }
@@ -1069,6 +1272,7 @@ const run = Effect.gen(function*() {
       if (message === undefined || data === undefined || data === "") return
       const inOurChats = String(message.chat.id) === s.config.group || String(message.chat.id) === s.config.owner
       if (data.startsWith("w:") && inOurChats) return yield* wizardPressed(s, message, data)
+      if (data.startsWith("c:") && inOurChats) return yield* settingsPressed(message, data)
       const where = whereOf(s, message)
       if (where === undefined) return
       if (data.startsWith(ownAction) && where.kind === "topic") return yield* ownPressed(s, message, data)
