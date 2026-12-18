@@ -110,11 +110,11 @@ export class Topics {
 export const labelled = (label: string, text: string) => (text.trim() === "" ? text : `**${label}** · ${text}`)
 
 /**
- * The adapter's own commands, `/exit`, `/help`, `/tab new x`, `/tabs@bot`: never
+ * The adapter's own commands, `/exit`, `/help`, `/settings`, `/tab new x`, `/tabs@bot`: never
  * forwarded. Undefined for any other command, or one meant for another bot.
  */
 export const ownCommand = (text: string, bot: string) => {
-  const match = /^\/(exit|help|tabs|tab)(?!\w)(?:@(\w+))?(?:\s+(\S+))?\s*([\s\S]*)$/i.exec(text.trim())
+  const match = /^\/(exit|help|settings|tabs|tab)(?!\w)(?:@(\w+))?(?:\s+(\S+))?\s*([\s\S]*)$/i.exec(text.trim())
   if (match === null || (match[2] !== undefined && match[2].toLowerCase() !== bot.toLowerCase())) return undefined
   return { name: match[1]!.toLowerCase(), sub: (match[3] ?? "").toLowerCase(), rest: match[4] ?? "" }
 }

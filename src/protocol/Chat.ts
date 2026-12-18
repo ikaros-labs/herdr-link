@@ -168,3 +168,26 @@ export const AdapterInfo = Schema.Struct({
   version: Schema.NonEmptyString
 }).annotate({ identifier: "AdapterInfo" })
 export type AdapterInfo = typeof AdapterInfo.Type
+
+export const SettingChoice = Schema.Struct({
+  value: Schema.String,
+  label: Schema.NonEmptyString
+}).annotate({ identifier: "SettingChoice" })
+export type SettingChoice = typeof SettingChoice.Type
+
+export const Setting = Schema.Struct({
+  key: Schema.NonEmptyString.annotate({ description: "What `settings.set` takes as `key`." }),
+  label: Schema.NonEmptyString,
+  value: Schema.String,
+  source: Schema.Literals(["here", "config", "default"]).annotate({
+    description: "here: set from the chat (`settings.set`); config: the config file's; default: built in."
+  }),
+  choices: Schema.Array(SettingChoice),
+  typed: Schema.optionalKey(Schema.NonEmptyString.annotate({
+    description: "A typed value is taken too; this asks for one."
+  }))
+}).annotate({
+  identifier: "Setting",
+  description: "One of the machine's settings, for a settings screen the adapter draws."
+})
+export type Setting = typeof Setting.Type

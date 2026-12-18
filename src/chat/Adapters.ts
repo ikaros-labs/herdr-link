@@ -11,7 +11,7 @@ import { ErrorCode } from "../protocol/JsonRpc.ts"
 import type { AdapterToBridge, BridgeToAdapter, Params, Result } from "../protocol/Methods.ts"
 import { type Handlers, RpcError } from "../protocol/Peer.ts"
 import { AdapterFailed, type Connection, connect } from "./AdapterProcess.ts"
-import { AdapterUnavailable, Chat, type ChatError, type ChatEvent, type OwnerEvent } from "./Chat.ts"
+import { AdapterUnavailable, Chat, type ChatError, type ChatEvent, type OwnerEvent, type RequestEvent } from "./Chat.ts"
 
 /** How long the bridge waits for one call to an adapter. */
 const defaultCallTimeout = Duration.seconds(30)
@@ -41,6 +41,18 @@ export const make = Effect.fnUntraced(function*(options: {
   const handlers = (adapter: string): Handlers<typeof AdapterToBridge> => {
     const forward = <E extends OwnerEvent>(tag: E["_tag"]) => (params: E["params"]) =>
       Queue.offer(events, { _tag: tag, adapter, params } as OwnerEvent).pipe(Effect.asVoid)
+    /** A request the bridge core answers: queued with a Deferred, and failed if no answer comes in time. */
+    const ask = <K extends RequestEvent["_tag"]>(tag: K) => (params: Extract<RequestEvent, { _tag: K }>["params"]) =>
+      Effect.gen(function*() {
+        const reply = yield* Deferred.make<Result<typeof AdapterToBridge[K]>, RpcError>()
+        yield* Queue.offer(events, { _tag: tag, adapter, params, reply } as unknown as RequestEvent)
+        return yield* Deferred.await(reply).pipe(
+          Effect.timeoutOrElse({
+            duration: commandTimeout,
+            orElse: () => Effect.fail(new RpcError({ code: ErrorCode.InternalError, message: "the bridge did not answer" }))
+          })
+        )
+      })
     return {
       "thread.created": forward("thread.created"),
       "thread.deleted": forward("thread.deleted"),
@@ -48,30 +60,10 @@ export const make = Effect.fnUntraced(function*(options: {
       "message.received": forward("message.received"),
       "reaction.added": forward("reaction.added"),
       "action.pressed": forward("action.pressed"),
-      "command.invoked": (params: Params<typeof AdapterToBridge["command.invoked"]>) =>
-        Effect.gen(function*() {
-          const reply = yield* Deferred.make<Result<typeof AdapterToBridge["command.invoked"]>, RpcError>()
-          yield* Queue.offer(events, { _tag: "command.invoked", adapter, params, reply })
-          return yield* Deferred.await(reply).pipe(
-            Effect.timeoutOrElse({
-              duration: commandTimeout,
-              orElse: () =>
-                Effect.fail(new RpcError({ code: ErrorCode.InternalError, message: "the bridge did not answer" }))
-            })
-          )
-        }),
-      "space.create": (params: Params<typeof AdapterToBridge["space.create"]>) =>
-        Effect.gen(function*() {
-          const reply = yield* Deferred.make<Result<typeof AdapterToBridge["space.create"]>, RpcError>()
-          yield* Queue.offer(events, { _tag: "space.create", adapter, params, reply })
-          return yield* Deferred.await(reply).pipe(
-            Effect.timeoutOrElse({
-              duration: commandTimeout,
-              orElse: () =>
-                Effect.fail(new RpcError({ code: ErrorCode.InternalError, message: "the bridge did not answer" }))
-            })
-          )
-        })
+      "command.invoked": ask("command.invoked"),
+      "space.create": ask("space.create"),
+      "settings.get": ask("settings.get"),
+      "settings.set": ask("settings.set")
     }
   }
 

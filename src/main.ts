@@ -89,6 +89,7 @@ const run = (hooks: Stream.Stream<Hooks.HookMessage>, configPath: string) => Eff
     withoutDashboard: Object.entries(config.adapters).filter(([, section]) => section.dashboard === false).map(([name]) => name),
     progressEvery: "15 seconds",
     atDesk: () => LocalState.atDesk(),
+    ...(config.settings === undefined ? {} : { settings: config.settings }),
     app
   })
 })

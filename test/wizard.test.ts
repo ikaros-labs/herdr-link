@@ -229,3 +229,33 @@ describe("wizard steps", () => {
     }
   })
 })
+
+describe("folder root (the `folders` setting)", () => {
+  const inRoot = (now = 0): Wizard.Context => ({ ...ctx(now), root: join(home, "api") })
+
+  it("the picker starts at the root, Use works there, Up never goes above it", () => {
+    let wizard = Wizard.start("r", 0)
+    wizard = Wizard.press(wizard, "new", inRoot()).wizard
+    assert.deepStrictEqual(wizard.step, { kind: "folder", dir: join(home, "api"), page: 0, entries: [join(home, "api", "src")] })
+    const shown = Wizard.view(wizard, inRoot()).actions.map((a) => a.id.split(":")[2])
+    assert.include(shown, "use")
+    assert.notInclude(shown, "up")
+    assert.strictEqual(Wizard.press(wizard, "up", inRoot()).wizard, wizard)
+    wizard = Wizard.press(wizard, "o0", inRoot()).wizard
+    assert.include(Wizard.view(wizard, inRoot()).actions.map((a) => a.id.split(":")[2]), "up")
+    assert.strictEqual((Wizard.press(wizard, "up", inRoot()).wizard.step as any).dir, join(home, "api"))
+  })
+
+  it("🆕 New folder… makes <root>/<typed>", () => {
+    let wizard = Wizard.press(Wizard.start("r", 0), "new", inRoot()).wizard
+    wizard = Wizard.press(wizard, "nf", inRoot()).wizard
+    assert.include(Wizard.view(wizard, inRoot()).text, "new folder in `~/api`")
+    const named = Wizard.typed(wizard, "lib", inRoot())
+    assert.deepStrictEqual([named.wizard.step.kind, (named.wizard.step as any).folder], ["name", join(home, "api", "lib")])
+  })
+
+  it("a root outside home (or gone) falls back to home", () => {
+    assert.strictEqual(Wizard.newFolderIn(home, outside), home)
+    assert.strictEqual(Wizard.newFolderIn(home, join(home, "nope")), home)
+  })
+})

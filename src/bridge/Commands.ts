@@ -12,6 +12,19 @@ export const specs = (agents: Readonly<Record<string, Agent>>): ReadonlyArray<Co
     options: []
   },
   {
+    name: "mode",
+    description: "This tab's Claude permission mode; buttons switch it",
+    options: [
+      {
+        name: "mode",
+        description: "Switch straight to it",
+        type: "string",
+        required: false,
+        choices: ["bypass", "edits", "manual", "plan", "auto"]
+      }
+    ]
+  },
+  {
     name: "status",
     description: "What every agent is doing",
     options: []

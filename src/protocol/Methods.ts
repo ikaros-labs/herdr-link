@@ -24,6 +24,7 @@ import {
   MessageId,
   OutgoingFile,
   Place,
+  Setting,
   ProtocolVersion,
   RoomId,
   ThreadId
@@ -121,6 +122,13 @@ export const BridgeToAdapter = {
       text: Schema.optionalKey(Text),
       actions: Schema.optionalKey(Schema.Array(Action))
     }),
+    Empty
+  ),
+  "message.delete": request(
+    "message.delete",
+    "Delete a message the adapter posted (a progress message once the turn ends). NotFound if it is gone; an " +
+      "adapter that cannot delete answers MethodNotFound and the bridge edits it instead.",
+    Schema.Struct({ place: Place, message: MessageId }),
     Empty
   ),
   react: request(
@@ -225,7 +233,25 @@ export const AdapterToBridge = {
       command: Schema.NonEmptyString,
       args: CommandArgs
     }),
-    Schema.Struct({ text: Text })
+    Schema.Struct({
+      text: Text,
+      actions: Schema.optionalKey(Schema.Array(Action).annotate({
+        description: "Buttons under the reply; a press comes back as action.pressed."
+      }))
+    })
+  ),
+  "settings.get": request(
+    "settings.get",
+    "This machine's settings, with where each value comes from, for a settings screen.",
+    Empty,
+    Schema.Struct({ settings: Schema.Array(Setting) })
+  ),
+  "settings.set": request(
+    "settings.set",
+    "Set one setting (it applies at once), or without `value` go back to the config's. InvalidParams with the " +
+      "reason for a refused value. Answers with all settings.",
+    Schema.Struct({ key: Schema.NonEmptyString, value: Schema.optionalKey(Schema.String) }),
+    Schema.Struct({ settings: Schema.Array(Setting) })
   ),
   "space.create": request(
     "space.create",

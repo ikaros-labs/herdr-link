@@ -100,6 +100,8 @@ const jsonAst = (schema: Schema.Codec<any, any>) => Schema.toCodecJson(schema).a
 
 /** OpenRPC wants by-name params as one content descriptor per property. */
 const paramDescriptors = (method: string, schema: JsonSchema.JsonSchema) => {
+  // No params at all (`settings.get`): Schema exports an empty struct as "anything but null".
+  if (JSON.stringify(schema) === JSON.stringify({ not: { type: "null" } })) return []
   const properties = schema.properties
   if (schema.type !== "object" || properties === undefined || typeof properties !== "object") {
     throw new Error(`params of ${method} must be an inline object schema`)

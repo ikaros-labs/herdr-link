@@ -35,7 +35,7 @@ import { stat } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, isAbsolute, join } from "node:path"
 import type { Chat, ChatEvent } from "../chat/Chat.ts"
-import type { Agent } from "../Config.ts"
+import type { Agent, Settings as ConfigSettings } from "../Config.ts"
 import type { CoreEvent } from "../core/Events.ts"
 import type { HerdrApp } from "../core/HerdrApp.ts"
 import { CoreError, type HerdrCore } from "../core/HerdrCore.ts"
@@ -48,7 +48,9 @@ import { folderName } from "../protocol/Names.ts"
 import type { AdapterToBridge, Params, Result } from "../protocol/Methods.ts"
 import { RpcError } from "../protocol/Peer.ts"
 import type { HookMessage, Question } from "./Hooks.ts"
+import * as Modes from "./Modes.ts"
 import * as Questions from "./Questions.ts"
+import * as Settings from "./Settings.ts"
 import * as Store from "./Store.ts"
 import { chunk, takeFiles } from "./Text.ts"
 
@@ -66,6 +68,8 @@ const questionGrace = Duration.millis(1500)
 const formSettle = Duration.millis(400)
 /** A turn gets a status message once it has run this long (quick answers need none). */
 const showProgressAfter = 45_000
+/** A turn's "on it…" reply that never saw the agent work is taken back after this long. */
+const placeholderTimeout = 60_000
 /** The agent's latest notes shown in it, and their length. */
 const keptNotes = 3
 const maxNote = 160
@@ -130,16 +134,19 @@ const outgoingFiles = (paths: ReadonlyArray<string>) =>
 const expandHome = (folder: string) => folder.trim().replace(/^~(?=\/|$)/, process.env.HOME ?? "~")
 
 /**
- * A new space's folder when none is given: `~/<name>`, used if it exists and
- * made if not. The name is sanitized (`folderName`): one plain folder right
- * in home, never home itself, never hidden.
+ * A new space's folder when none is given: `<root>/<name>` (root: the
+ * `folders` setting, `~` by default), used if it exists and made if not. The
+ * name is sanitized (`folderName`): one plain folder right in the root, never
+ * the root itself, never hidden.
  */
-export const defaultFolder = (name: string, home = process.env.HOME ?? homedir()) =>
+export const defaultFolder = (name: string, root = process.env.HOME ?? homedir()) =>
   Effect.try({
     try: () => {
-      const folder = join(home, folderName(name) || "space")
+      const folder = join(root, folderName(name) || "space")
       const found = statSync(folder, { throwIfNoEntry: false })
-      if (found !== undefined && !found.isDirectory()) throw new Error(`~/${basename(folder)} exists and is not a folder`)
+      if (found !== undefined && !found.isDirectory()) {
+        throw new Error(`${Settings.shortFolder(folder)} exists and is not a folder`)
+      }
       if (found === undefined) mkdirSync(folder)
       return folder
     },
@@ -162,6 +169,9 @@ export const agentOf = (agents: Agents, terminal: Terminal): string | undefined 
   const byProgram = entries.find(([name, agent]) => program === name || program === agent.argv?.[0])
   return byProgram?.[0]
 }
+
+/** An agent that runs Claude Code (its program, or its template, is `claude`). */
+export const isClaude = (agent: Agent) => (agent.argv?.[0] ?? agent.template ?? "").split("/").at(-1) === "claude"
 
 const truncate = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max - 1)}…`)
 
@@ -192,8 +202,20 @@ export const run = Effect.fnUntraced(function*(options: {
   readonly progressEvery?: Duration.Input
   /** True while the owner is at the computer: new messages go out without a push. */
   readonly atDesk?: () => boolean
+  /** The config's `[settings]`; the owner's changes from the chat win over them. */
+  readonly settings?: ConfigSettings
+  /** Where those changes are kept (tests); `settings.json` in the state folder by default. */
+  readonly settingsFile?: string
 }) {
   const { core, agents } = options
+  const settingsFile = options.settingsFile ?? Settings.file()
+  /** A setting's value now: read on each use, so a change from the chat applies at once. */
+  const setting = (key: Settings.Key) => Settings.get(options.settings, key, settingsFile).value
+  /** The folder new spaces go in: the `folders` setting, home if it is no longer usable. */
+  const spacesRoot = () => {
+    const checked = Settings.checkFolder(setting("folders"))
+    return "folder" in checked ? checked.folder : (process.env.HOME ?? homedir())
+  }
   const atDesk = options.atDesk ?? (() => false)
   /** The adapters, with new messages and questions marked silent while the owner is at the desk. */
   const chat: Chat["Service"] = {
@@ -793,11 +815,7 @@ export const run = Effect.fnUntraced(function*(options: {
       if (early !== undefined) {
         // The thread's tab is not up yet: this becomes its agent's first task.
         early.push(params.text)
-        return yield* chat.call(adapter, "react", {
-          place: params.place,
-          message: MessageId.make(params.message),
-          emoji: { kind: "unicode", value: "👀" }
-        }).pipe(Effect.ignore)
+        return setting("ack") === "reaction" ? yield* seen(adapter, params) : undefined
       }
       const s = yield* loadStore
       const tab = tabOfThread(s, adapter, params.place.thread)
@@ -817,11 +835,7 @@ export const run = Effect.fnUntraced(function*(options: {
       const form = forms.get(target)
       if (form !== undefined && params.text.trim() !== "") {
         yield* answerInWords(form, byEmoji !== undefined && target === byEmoji.address ? named!.rest : params.text.trim())
-        return yield* chat.call(adapter, "react", {
-          place: params.place,
-          message: MessageId.make(params.message),
-          emoji: { kind: "unicode", value: "👀" }
-        }).pipe(Effect.ignore)
+        return setting("ack") === "reaction" ? yield* seen(adapter, params) : undefined
       }
       yield* deliver(adapter, params, target, byEmoji !== undefined && target === byEmoji.address ? named!.rest : params.text)
     }).pipe(Effect.catch((error) => replyError(adapter, params, error)))
@@ -833,7 +847,19 @@ export const run = Effect.fnUntraced(function*(options: {
       replyTo: params.message
     }).pipe(Effect.ignore)
 
-  /** Types the owner's message (and files) into a terminal, then marks the message seen. */
+  /** 👀 on the owner's message. */
+  const seen = (adapter: string, params: Params<AdapterToBridge["message.received"]>) =>
+    chat.call(adapter, "react", {
+      place: params.place,
+      message: MessageId.make(params.message),
+      emoji: { kind: "unicode", value: "👀" }
+    }).pipe(Effect.ignore)
+
+  /**
+   * Types the owner's message (and files) into a terminal, then acknowledges
+   * it as the `ack` setting says: a reply that becomes the turn's progress
+   * message (`message`), 👀 (`reaction`), or nothing (`none`).
+   */
   const deliver = (
     adapter: string,
     params: Params<AdapterToBridge["message.received"]>,
@@ -845,12 +871,40 @@ export const run = Effect.fnUntraced(function*(options: {
       const text = [message.trim(), ...files.map((f) => `[file: ${f}]`)].filter((p) => p !== "").join("\n")
       if (text === "") return
       yield* core.call("terminal.send", { terminal, text })
-      yield* chat.call(adapter, "react", {
-        place: params.place,
-        message: MessageId.make(params.message),
-        emoji: { kind: "unicode", value: "👀" }
-      }).pipe(Effect.ignore)
+      const ack = setting("ack")
+      if (ack === "none") return
+      // A program that is no agent never reports a turn: 👀 is all it can get.
+      const known = terminals.get(terminal)
+      if (ack === "reaction" || known === undefined || agentOf(agents, known) === undefined) return yield* seen(adapter, params)
+      yield* onIt(adapter, params, terminal)
     })
+
+  /**
+   * "⏳ on it…", a silent reply to the owner's message. It is the turn's
+   * progress message from then on (edited as the turn goes) and is deleted
+   * when the turn ends, so the reply comes as a new message, which pushes.
+   * A turn that already shows one gets no second.
+   */
+  const onIt = (adapter: string, params: Params<AdapterToBridge["message.received"]>, terminal: string) =>
+    Effect.gen(function*() {
+      const known = progress.get(terminal)
+      if (known !== undefined && known.posted.length > 0) return
+      const text = speaker(terminal, "⏳ on it…")
+      const posted = yield* chat.call(adapter, "message.post", {
+        place: params.place,
+        text,
+        replyTo: MessageId.make(params.message),
+        silent: true
+      })
+      rememberPost(posted.message, terminal)
+      const now = yield* Clock.currentTimeMillis
+      const entry: Progress = known ?? { started: now, notes: [], waiting: false, posted: [], shown: "", remove: true, placeholder: true, working: false }
+      entry.posted = [{ adapter, place: params.place, message: posted.message }]
+      entry.shown = text
+      entry.placeholder = true
+      entry.remove = true
+      progress.set(terminal, entry)
+    }).pipe(Effect.catch((error) => Effect.logWarning(`${adapter}: cannot acknowledge a message: ${error.message}`)))
 
   interface PendingSend {
     readonly adapter: string
@@ -893,8 +947,14 @@ export const run = Effect.fnUntraced(function*(options: {
 
   // New tabs from the platform: a thread made by the owner in one of our rooms.
 
-  /** The command that starts this agent: its argv, else its template's name as a program. */
-  const agentArgv = (agent: Agent) => agent.argv ?? [agent.template ?? "zsh"]
+  /**
+   * The command that starts this agent: its argv, else its template's name as
+   * a program; Claude gets the settings' `--permission-mode` and `--model`.
+   */
+  const agentArgv = (agent: Agent) => {
+    const argv = agent.argv ?? [agent.template ?? "zsh"]
+    return isClaude(agent) ? [...argv, ...Settings.claudeFlags(argv, setting("claude_mode"), setting("claude_model"))] : argv
+  }
 
   /** A known agent emoji at the start of a thread name (`✳️api`), and the rest of the name. */
   const agentFromName = (name: string) => {
@@ -1106,7 +1166,7 @@ export const run = Effect.fnUntraced(function*(options: {
           message: `no agent named ${params.agent}; the agents are ${Object.keys(agents).join(", ")}`
         })
       }
-      const folder = params.folder === undefined ? yield* defaultFolder(params.name) : expandHome(params.folder)
+      const folder = params.folder === undefined ? yield* defaultFolder(params.name, spacesRoot()) : expandHome(params.folder)
       const tabName = params.tab ?? params.agent
       const task = agent === undefined ? undefined : params.task
       const created = yield* options.app.newSpace({
@@ -1353,7 +1413,128 @@ export const run = Effect.fnUntraced(function*(options: {
       )
     })
 
+  // /mode: Claude's permission mode in a tab, read from its footer, switched with shift+tab.
+
+  /** Terminals whose mode is being switched (one switch at a time each). */
+  const switching = new Set<string>()
+
+  /** The tab's Claude terminal behind a thread, or why there is none. */
+  const claudeOf = (adapter: string, place: Place) =>
+    Effect.gen(function*() {
+      if (place.kind !== "thread") return { problem: "Use /mode in a tab's thread (a space's topic)." } as const
+      const s = yield* loadStore
+      const tab = tabOfThread(s, adapter, place.thread)
+      const address = tab === undefined ? undefined : terminalOfTab(tab)
+      if (address === undefined) return { problem: "No herdr terminal behind this thread." } as const
+      const terminal = terminals.get(address)
+      const agent = terminal === undefined ? undefined : agentOf(agents, terminal)
+      const app = terminal?.status?.app ?? ""
+      const claude = (agent !== undefined && isClaude(agents[agent]!)) || app.startsWith("claude")
+      if (!claude) return { problem: "/mode works in Claude tabs; this tab runs something else. No keys pressed." } as const
+      return { address } as const
+    })
+
+  const readScreen = (address: string) => core.call("terminal.read", { terminal: address }).pipe(Effect.map((read) => read.text))
+
+  const modeButtons = (address: string, current: Modes.Mode | undefined): Array<Action> => [
+    ...Modes.offered.map((o) => ({
+      id: ActionId.make(`mode:${address}:${o.mode}`),
+      label: o.mode === current ? `✅ ${o.button}` : o.button
+    })),
+    { id: ActionId.make(`mode:${address}:cancel`), label: "Cancel" }
+  ]
+
+  /** Switches in the background (keys need the screen to catch up), then `report` says how it went. */
+  const switchMode = (address: string, target: Modes.Mode, report: (text: string) => Effect.Effect<void>) =>
+    Effect.gen(function*() {
+      if (switching.has(address)) return
+      switching.add(address)
+      yield* Modes.cycleTo({
+        target,
+        read: readScreen(address),
+        press: core.call("terminal.keys", { terminal: address, keys: ["shift+tab"] }).pipe(Effect.asVoid)
+      }).pipe(
+        Effect.map((outcome) => Modes.describe(outcome, target)),
+        Effect.catch((error) => Effect.succeed(`⚠️ ${describeCoreError(error)}`)),
+        Effect.flatMap(report),
+        Effect.ensuring(Effect.sync(() => switching.delete(address))),
+        Effect.forkScoped
+      )
+    })
+
+  const modeCommand = (adapter: string, params: Params<AdapterToBridge["command.invoked"]>) =>
+    Effect.gen(function*() {
+      const found = yield* claudeOf(adapter, params.place)
+      if ("problem" in found) return { text: found.problem }
+      const word = typeof params.args.mode === "string" ? params.args.mode.toLowerCase() : undefined
+      const target = word === undefined ? undefined : Modes.words[word]
+      const screen = yield* readScreen(found.address).pipe(Effect.option)
+      const current = screen._tag === "None" ? undefined : Modes.parse(screen.value)
+      if (current === undefined) return { text: Modes.describe({ _tag: "unreadable" }, "manual") }
+      const label = paneLabel(found.address)
+      if (target === undefined) {
+        return { text: `**${label}** is in **${Modes.label[current]}** mode. Switch to:`, actions: modeButtons(found.address, current) }
+      }
+      if (target === current) return { text: Modes.describe({ _tag: "already", mode: current }, target) }
+      yield* switchMode(found.address, target, (text) =>
+        chat.call(adapter, "message.post", { place: params.place, text: `**${label}** · ${text}` }).pipe(Effect.ignore))
+      return { text: `⏳ Switching **${label}** from ${Modes.label[current]} to ${Modes.label[target]}…` }
+    })
+
+  const answerMode = (adapter: string, params: Params<AdapterToBridge["action.pressed"]>) =>
+    Effect.gen(function*() {
+      const match = /^mode:([^:]+):(\w+)$/.exec(params.action)
+      if (match === null) return
+      const address = match[1]!
+      const choice = match[2]!
+      const edit = (text: string) =>
+        chat.call(adapter, "message.edit", { place: params.place, message: params.message, text, actions: [] }).pipe(Effect.ignore)
+      if (choice === "cancel") return yield* edit("Mode unchanged.")
+      const target = Modes.offered.find((o) => o.mode === choice)?.mode
+      if (target === undefined) return
+      if (terminals.get(address)?.state !== "live") return yield* edit("That tab is gone.")
+      if (switching.has(address)) return
+      const label = paneLabel(address)
+      yield* edit(`⏳ **${label}**: switching to ${Modes.label[target]}…`)
+      yield* switchMode(address, target, (text) => edit(`**${label}** · ${text}`))
+    })
+
+  // Settings: what /settings shows and changes (applied at once, kept in settings.json).
+
+  const settingsList = () =>
+    Settings.keys.map((key) => {
+      const def = Settings.defs[key]
+      const now = Settings.get(options.settings, key, settingsFile)
+      return {
+        key,
+        label: def.label,
+        value: now.value,
+        source: now.source,
+        choices: def.choices,
+        ...(def.typed === undefined ? {} : { typed: def.typed })
+      }
+    })
+
+  const setSetting = (params: Params<AdapterToBridge["settings.set"]>) =>
+    Effect.gen(function*() {
+      const key = Settings.keys.find((k) => k === params.key)
+      if (key === undefined) return yield* new RpcError({ code: ErrorCode.InvalidParams, message: `no setting ${params.key}` })
+      const problem = yield* Effect.try({
+        try: () => Settings.set(key, params.value, settingsFile),
+        catch: (error) => new RpcError({ code: ErrorCode.InternalError, message: `cannot save the setting: ${String(error)}` })
+      })
+      if (problem !== undefined) return yield* new RpcError({ code: ErrorCode.InvalidParams, message: problem })
+      yield* Effect.logInfo(`setting ${key} ${params.value === undefined ? "reset to the config's" : `= ${params.value}`}`)
+      return { settings: settingsList() }
+    })
+
   const runCommand = (adapter: string, params: Params<AdapterToBridge["command.invoked"]>) =>
+    Effect.gen(function*() {
+      if (params.command === "mode") return yield* modeCommand(adapter, params)
+      return { text: yield* runTextCommand(adapter, params) }
+    }).pipe(Effect.catch((error) => Effect.succeed({ text: `⚠️ ${error.message}` })))
+
+  const runTextCommand = (adapter: string, params: Params<AdapterToBridge["command.invoked"]>) =>
     Effect.gen(function*() {
       const max = adapters.get(adapter)?.maxText ?? 2000
       switch (params.command) {
@@ -1381,7 +1562,7 @@ export const run = Effect.fnUntraced(function*(options: {
           }
           const agent = agentName === undefined ? undefined : agents[agentName]
           if (name === "") return "Give a name."
-          const chosen = given === "" ? yield* defaultFolder(name).pipe(Effect.result) : undefined
+          const chosen = given === "" ? yield* defaultFolder(name, spacesRoot()).pipe(Effect.result) : undefined
           if (chosen?._tag === "Failure") return `⚠️ ${chosen.failure.message}`
           const folder = chosen?._tag === "Success" ? chosen.success : expandHome(given)
           const result = yield* options.app.newSpace({
@@ -1409,6 +1590,12 @@ export const run = Effect.fnUntraced(function*(options: {
     waiting: boolean
     posted: ReadonlyArray<Posted>
     shown: string
+    /** Deleted when the turn ends (ack `message`), instead of shrinking to one line. */
+    remove: boolean
+    /** It began as the "on it…" reply: kept as it is until the turn runs long enough to show progress. */
+    placeholder: boolean
+    /** The agent was seen working since it began. */
+    working: boolean
   }
   const progress = new Map<string, Progress>()
 
@@ -1428,9 +1615,19 @@ export const run = Effect.fnUntraced(function*(options: {
       const known = progress.get(address)
       if (known !== undefined) {
         known.waiting = false
+        known.working = true
         return known
       }
-      const started: Progress = { started: yield* Clock.currentTimeMillis, notes: [], waiting: false, posted: [], shown: "" }
+      const started: Progress = {
+        started: yield* Clock.currentTimeMillis,
+        notes: [],
+        waiting: false,
+        posted: [],
+        shown: "",
+        remove: setting("ack") === "message",
+        placeholder: false,
+        working: true
+      }
       progress.set(address, started)
       return started
     })
@@ -1458,8 +1655,14 @@ export const run = Effect.fnUntraced(function*(options: {
 
   const updateProgress = Effect.gen(function*() {
     const now = yield* Clock.currentTimeMillis
-    for (const [address, entry] of progress) {
-      if (entry.posted.length === 0 && now - entry.started < showProgressAfter) continue
+    for (const [address, entry] of [...progress]) {
+      // An "on it…" for a message the agent never started on (it was busy, or it is gone).
+      if (!entry.working && now - entry.started >= placeholderTimeout) {
+        yield* finishProgress(address, "idle")
+        continue
+      }
+      if (!entry.working) continue // still "on it…": nothing to report yet
+      if (now - entry.started < showProgressAfter && (entry.posted.length === 0 || entry.placeholder)) continue
       const text = progressText(address, entry, now)
       if (text === entry.shown) continue
       entry.shown = text
@@ -1468,6 +1671,11 @@ export const run = Effect.fnUntraced(function*(options: {
     }
   })
 
+  /**
+   * The turn is over (or waits for the owner): its progress message shrinks to
+   * one line, or (ack `message`) is deleted so what comes next is a new
+   * message that pushes. An adapter that cannot delete gets the line.
+   */
   const finishProgress = (address: string, state: string) =>
     Effect.gen(function*() {
       const entry = progress.get(address)
@@ -1475,7 +1683,23 @@ export const run = Effect.fnUntraced(function*(options: {
       progress.delete(address)
       if (entry.posted.length === 0) return
       const took = elapsed((yield* Clock.currentTimeMillis) - entry.started)
-      yield* editPosted(entry.posted, speaker(address, state === "done" ? `✅ worked ${took}` : `⏹ stopped after ${took}`))
+      const line = speaker(address, state === "done" ? `✅ worked ${took}` : `⏹ stopped after ${took}`)
+      if (!entry.remove) return yield* editPosted(entry.posted, line)
+      yield* Effect.forEach(entry.posted, (post) =>
+        chat.call(post.adapter, "message.delete", { place: post.place, message: post.message }).pipe(
+          Effect.catch((error) =>
+            error._tag === "RpcError" && error.code === ErrorCode.MethodNotFound
+              ? chat.call(post.adapter, "message.edit", { place: post.place, message: post.message, text: line }).pipe(Effect.ignore)
+              : Effect.void
+          )
+        ), { discard: true })
+    })
+
+  /** A status that ends the turn, except for an "on it…" whose turn has not begun (the status is the last turn's). */
+  const turnEnded = (address: string, state: string) =>
+    Effect.suspend(() => {
+      const entry = progress.get(address)
+      return entry !== undefined && !entry.working ? Effect.void : finishProgress(address, state)
     })
 
   const onHook = (message: HookMessage) => {
@@ -1488,14 +1712,16 @@ export const run = Effect.fnUntraced(function*(options: {
           const { files, problems } = yield* outgoingFiles(reply.paths)
           const text = [reply.text, ...problems].filter((line) => line !== "").join("\n")
           const shown = text === "" ? `📎 ${files.map((file) => file.name).join(", ")}` : text
+          // The progress message goes first, so the reply is the newest message.
+          yield* finishProgress(message.terminal, "done")
           return yield* postToTab(message.terminal, speaker(message.terminal, shown), undefined, files)
         })
       case "StopFailure":
         lastReply.set(message.terminal, Date.now())
-        return postToTab(
+        return finishProgress(message.terminal, "error").pipe(Effect.andThen(postToTab(
           message.terminal,
           speaker(message.terminal, `❌ The turn failed: ${message.error ?? message.text ?? "unknown error"}`)
-        )
+        )))
       case "Notification":
         return Effect.void // permission prompts: next step
       case "PreToolUse":
@@ -1524,7 +1750,7 @@ export const run = Effect.fnUntraced(function*(options: {
           }
           for (const address of [...progress.keys()]) {
             const state = terminals.get(address)?.status?.state
-            if (state !== "working" && state !== "blocked") yield* finishProgress(address, state ?? "gone")
+            if (state !== "working" && state !== "blocked") yield* turnEnded(address, state ?? "gone")
           }
           for (const terminal of event.terminals) {
             if (terminal.status?.state === "working") yield* startProgress(terminal.address)
@@ -1553,8 +1779,10 @@ export const run = Effect.fnUntraced(function*(options: {
           if (state === "working") yield* startProgress(event.address)
           else if (state === "blocked") {
             const entry = progress.get(event.address)
-            if (entry !== undefined) entry.waiting = true
-          } else if (state !== undefined) yield* finishProgress(event.address, state)
+            // Deleted before the prompt goes out (ack `message`), so the prompt is new and pushes.
+            if (entry?.remove === true && entry.posted.length > 0) yield* finishProgress(event.address, state)
+            else if (entry !== undefined) entry.waiting = true
+          } else if (state !== undefined) yield* turnEnded(event.address, state)
           if (state === undefined || state === before) return
           yield* notifyStatus(event.address, state, event.status)
           if (state === "blocked" && event.status?.kind === "permission") {
@@ -1629,7 +1857,14 @@ export const run = Effect.fnUntraced(function*(options: {
         return Effect.sync(() => adapters.delete(event.adapter))
       case "command.invoked":
         return runCommand(event.adapter, event.params).pipe(
-          Effect.flatMap((text) => Deferred.succeed(event.reply, { text }))
+          Effect.flatMap((reply) => Deferred.succeed(event.reply, reply))
+        )
+      case "settings.get":
+        return Deferred.succeed(event.reply, { settings: settingsList() })
+      case "settings.set":
+        return setSetting(event.params).pipe(
+          Effect.exit,
+          Effect.flatMap((exit) => Deferred.done(event.reply, exit))
         )
       case "space.create":
         return createSpace(event.adapter, event.params).pipe(
@@ -1651,6 +1886,8 @@ export const run = Effect.fnUntraced(function*(options: {
           ? answerSend(event.adapter, event.params)
           : event.params.action.startsWith("q:")
           ? answerQuestion(event.adapter, event.params)
+          : event.params.action.startsWith("mode:")
+          ? answerMode(event.adapter, event.params)
           : answerPrompt(event.adapter, event.params)
       case "thread.deleted":
         return threadDeleted(event.adapter, event.params.thread)
