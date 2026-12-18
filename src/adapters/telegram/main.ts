@@ -607,7 +607,8 @@ const handlers = (): Peer.Handlers<typeof BridgeToAdapter> => ({
       const id = Number(message)
       const turn = nextEditTurn(id)
       const wait = actions !== undefined ? 0 : (lastEdit.get(id) ?? 0) + editSpacing - Date.now()
-      const run = editMessage(place, message, text, actions).pipe(Effect.ensuring(Effect.sync(() => edited(id))))
+      // The slot is taken when the edit starts: edits that come together (requests run concurrently) queue behind it.
+      const run = Effect.sync(() => edited(id)).pipe(Effect.andThen(editMessage(place, message, text, actions)))
       if (wait <= 0) {
         yield* run
         return {}
