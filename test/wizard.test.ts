@@ -51,7 +51,7 @@ describe("wizard folders", () => {
 })
 
 describe("wizard steps", () => {
-  it("new space: folder first, then its name (default: the folder's), then the task", () => {
+  it("new space: folder first, then its name (default: the folder's), then made at once — no task", () => {
     let w = Wizard.start("a", 0)
     assert.deepStrictEqual(ids(w), ["new", "close", "list", "x"])
     w = Wizard.press(w, "new", ctx()).wizard
@@ -71,20 +71,24 @@ describe("wizard steps", () => {
     assert.deepStrictEqual(labels(out.wizard), ['✅ Use "api"', "⬅ Back", "Cancel"])
     assert.strictEqual(Wizard.view(out.wizard, ctx()).text, "➕ **New space** · `~/api`") // the question is the prompt's, not repeated
     out = Wizard.press(out.wizard, "un", ctx())
-    assert.deepStrictEqual(out.wizard.step, { kind: "task", name: "api", folder: join(home, "api"), make: false })
-    assert.deepStrictEqual(out.effect, { kind: "ask", prompt: "First task for Claude? (optional)" })
-    assert.deepStrictEqual(labels(out.wizard), ["Skip", "Cancel"])
-    out = Wizard.typed(out.wizard, "fix the login", ctx())
-    assert.deepStrictEqual(out.effect, { kind: "create", name: "api", folder: join(home, "api"), make: false, task: "fix the login" })
+    assert.deepStrictEqual(out.effect, { kind: "create", name: "api", folder: join(home, "api"), make: false })
     assert.strictEqual(out.wizard.step.kind, "creating")
+    assert.isFalse(Wizard.waitsForText(out.wizard)) // nothing more to type
+    // Made: the name and folder, and one button that opens the new topic.
+    const made = Wizard.view({ ...out.wizard, step: { kind: "created", name: "api", folder: "~/api", topic: "77" } }, ctx())
+    assert.strictEqual(made.text, "✅ **api** · `~/api`")
+    assert.deepStrictEqual(made.actions, [])
+    assert.deepStrictEqual(made.links, [{ label: "💬 Open api", url: "https://t.me/c/1/77" }])
+    // Without a topic (an adapter call that answered none), no button.
+    assert.deepStrictEqual(Wizard.view({ ...out.wizard, step: { kind: "created", name: "api", folder: "~/api" } }, ctx()).links, [])
   })
 
   it("the name: typed instead (sanitized), and -2, -3… when a space has it", () => {
     const taken = { ...ctx(), spaces: [...spaces, { topic: "21", name: "mid", tabs: [] }, { topic: "22", name: "mid-2", tabs: [] }] }
     const w = Wizard.press(Wizard.press(Wizard.press(Wizard.start("b", 0), "new", taken).wizard, "o1", taken).wizard, "use", taken).wizard
     assert.deepStrictEqual(labels(w).slice(0, 1), ['✅ Use "mid-3"'])
-    assert.deepStrictEqual(Wizard.typed(w, "  my app!  ", taken).wizard.step, { kind: "task", name: "my-app", folder: join(home, "mid"), make: false })
-    assert.strictEqual((Wizard.typed(w, "Mid", taken).wizard.step as { name: string }).name, "Mid-3")
+    assert.deepStrictEqual(Wizard.typed(w, "  my app!  ", taken).effect, { kind: "create", name: "my-app", folder: join(home, "mid"), make: false })
+    assert.deepStrictEqual(Wizard.typed(w, "Mid", taken).effect, { kind: "create", name: "Mid-3", folder: join(home, "mid"), make: false })
     const again = Wizard.typed(w, "!!! ", taken)
     assert.strictEqual(again.wizard.step.kind, "name")
     assert.strictEqual(again.effect?.kind, "ask")
@@ -100,7 +104,7 @@ describe("wizard steps", () => {
     out = Wizard.typed(out.wizard, "Skill Tree", ctx())
     assert.deepStrictEqual(out.wizard.step, { kind: "name", folder: join(home, "Skill-Tree"), make: true, suggested: "Skill-Tree" })
     assert.include(Wizard.view(out.wizard, ctx()).text, "`~/Skill-Tree`")
-    out = Wizard.press(Wizard.press(out.wizard, "un", ctx()).wizard, "skip", ctx())
+    out = Wizard.press(out.wizard, "un", ctx())
     assert.deepStrictEqual(out.effect, { kind: "create", name: "Skill-Tree", folder: join(home, "Skill-Tree"), make: true })
     // One plain folder in ~: no climbing out, nothing hidden, never ~ itself.
     const nf = Wizard.press(Wizard.press(Wizard.start("c2", 0), "new", ctx()).wizard, "nf", ctx()).wizard
@@ -145,17 +149,24 @@ describe("wizard steps", () => {
     assert.isTrue(Wizard.finished(out.wizard.step))
   })
 
-  it("list: every space with its tabs, linked to its topic", () => {
+  it("list: every space with its tabs, and a button per space that opens its topic", () => {
     const w = Wizard.press(Wizard.start("g", 0), "list", ctx()).wizard
-    const text = Wizard.view(w, ctx()).text
-    assert.include(text, "[coordinator](https://t.me/c/1/19): ✳️1 💤 idle")
-    assert.include(text, "[site](https://t.me/c/1/20): ✳️1 ⏳ working, ✳️two • starting")
+    const shown = Wizard.view(w, ctx())
+    assert.include(shown.text, "• **coordinator**: ✳️1 💤 idle")
+    assert.include(shown.text, "• **site**: ✳️1 ⏳ working, ✳️two • starting")
+    assert.deepStrictEqual(shown.links, [
+      { label: "💬 Open coordinator", url: "https://t.me/c/1/19" },
+      { label: "💬 Open site", url: "https://t.me/c/1/20" }
+    ])
+    assert.deepStrictEqual(ids(w), ["menu"])
   })
 
   it("/tab in a topic: new tab, close one (picker), list", () => {
     const w = Wizard.start("h", 0, { tabs: "20" })
     assert.deepStrictEqual(ids(w), ["tnew", "tclose", "tlist", "x"])
-    assert.deepStrictEqual(Wizard.press(w, "tnew", ctx()).effect, { kind: "newTab", topic: "20" })
+    const opened = Wizard.press(w, "tnew", ctx())
+    assert.deepStrictEqual(opened.effect, { kind: "newTab", topic: "20" })
+    assert.deepStrictEqual(Wizard.view(opened.wizard, ctx()).links, [{ label: "💬 Open site", url: "https://t.me/c/1/20" }])
     const picker = Wizard.press(w, "tclose", ctx()).wizard
     assert.deepStrictEqual(labels(picker), ["✳️1", "✳️two", "⬅ Back"])
     assert.deepStrictEqual(Wizard.press(picker, "t1", ctx()).effect, { kind: "closeTab", thread: "20:b" })

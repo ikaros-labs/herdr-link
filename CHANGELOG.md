@@ -43,19 +43,22 @@ change the config or the chat protocol). Where it's heading:
   a space's topic it leads with the topic's commands. The `/` menu and the help
   come from one list.
 - Telegram `/space` alone opens a wizard: one message, edited step by step,
-  with buttons to make a space (name, then a folder picker over `~` that never
-  offers `~` itself, hidden folders or anything outside it, then an optional
-  first task; the result links the new topic), close one (a confirm listing
-  its tabs) or list them with their tabs' states. `/space new <name> …` stays
+  with buttons to make a space (a folder picker over `~` that never offers `~`
+  itself, hidden folders or anything outside it, then the name; the space is
+  made at once, with no message to the agent, and the message ends as
+  "✅ name · ~/folder" with a "💬 Open name" button to the new topic), close
+  one (a confirm listing its tabs) or list them with their tabs' states and a
+  "💬 Open" button per space. `/space new <name> …` stays
   as the typed shortcut. Inside a space's topic, `/tab` alone gives New tab /
   Close a tab / Tabs. Only the owner's taps count; a wizard expires after 10
   minutes, one per chat.
 - Telegram `/space` → New space asks the folder first, then the name: the
   folder's own name is offered as a button (`-2`, `-3`… when a space has it)
-  and another can be typed; then the optional task. "🆕 New folder…" asks a
-  folder name and makes `~/<it>`. The ForceReply prompt is deleted as
-  soon as it is answered, skipped or cancelled, and the wizard's own text no
-  longer repeats its question.
+  and another can be typed. "🆕 New folder…" asks a folder name and makes
+  `~/<it>`. The ForceReply prompt is deleted as soon as it is answered or
+  cancelled, and the wizard's own text no longer repeats its question. `/tab`
+  → New tab ends with a "💬 Open" button to the space's topic. A typed
+  `/space new name folder task` still passes its task.
 - A closed space's room whose deletion fails (a network error) stays in the
   bridge's store and the next sync deletes it, instead of being dropped and
   logged as deleted; the Telegram adapter forgets a topic only once it is

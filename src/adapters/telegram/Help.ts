@@ -54,7 +54,7 @@ export const helpText = (bridge: ReadonlyArray<CommandSpec>, where: "topic" | "e
     .map(line)
   const anywhere = specs.filter((spec) => !inTopic.has(spec.name)).map(line)
   const spaces = [
-    "**Spaces**: just send /space for buttons: make one (folder, then name), close one, list them",
+    "**Spaces**: just send /space for buttons: make one (folder, then name, then 💬 Open), close one, list them",
     "• A new topic in the group = a new space with Claude, in `~/<name>` (made if missing)",
     ...anywhere
   ]

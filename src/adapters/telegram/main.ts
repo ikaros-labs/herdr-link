@@ -259,12 +259,18 @@ const renameTopic = (s: Session, topic: string, name: string) =>
       Effect.tap((alive) => Effect.sync(() => alive && topics.rooms.set(topic, name)))
     )
 
-const keyboard = (actions: ReadonlyArray<Action>) => {
+/** Buttons for a message: the actions (callbacks), then links (URL buttons, one per row). */
+const keyboard = (actions: ReadonlyArray<Action>, links: ReadonlyArray<Wizard.Link> = []) => {
   const buttons = actions.slice(0, maxActions).map((action) => {
     const emoji = action.emoji?.kind === "unicode" ? `${action.emoji.value} ` : ""
     return { text: `${emoji}${action.label}`, callback_data: callbackData(action.id) }
   })
-  return { inline_keyboard: buttonRows(buttons, (button) => button.text) }
+  return {
+    inline_keyboard: [
+      ...buttonRows(buttons, (button) => button.text),
+      ...links.map((link) => [{ text: link.label, url: link.url }])
+    ]
+  }
 }
 
 const cannotParse = (error: unknown) => error instanceof Peer.RpcError && /can't parse entities/i.test(error.message)
@@ -286,8 +292,13 @@ const sendFile = (base: Record<string, unknown>, path: string, name: string | un
     return yield* telegram<TgMessage>("sendDocument", form)
   })
 
-const edit = (base: Record<string, unknown>, text: string | undefined, actions: ReadonlyArray<Action> | undefined) => {
-  const markup = actions === undefined ? {} : { reply_markup: keyboard(actions) }
+const edit = (
+  base: Record<string, unknown>,
+  text: string | undefined,
+  actions: ReadonlyArray<Action> | undefined,
+  links?: ReadonlyArray<Wizard.Link>
+) => {
+  const markup = actions === undefined ? {} : { reply_markup: keyboard(actions, links) }
   const notModified = (error: unknown) => error instanceof Peer.RpcError && /message is not modified/i.test(error.message)
   const run = text === undefined
     ? telegram("editMessageReplyMarkup", { ...base, ...markup })
@@ -598,7 +609,7 @@ const run = Effect.gen(function*() {
 
   const showWizard = (s: Session, open: OpenWizard) => {
     const shown = Wizard.view(open.wizard, wizardContext(s))
-    return edit({ chat_id: open.base.chat_id, message_id: open.message }, shown.text, shown.actions)
+    return edit({ chat_id: open.base.chat_id, message_id: open.message }, shown.text, shown.actions, shown.links)
   }
 
   /** Ends a wizard: its ForceReply prompt goes, and it waits for nothing more. */
@@ -628,7 +639,7 @@ const run = Effect.gen(function*() {
         ...(message.is_topic_message === true && message.message_thread_id !== undefined ? { message_thread_id: message.message_thread_id } : {})
       }
       const shown = Wizard.view(wizard, wizardContext(s))
-      const sent = yield* sendText({ ...base, reply_markup: keyboard(shown.actions) }, shown.text)
+      const sent = yield* sendText({ ...base, reply_markup: keyboard(shown.actions, shown.links) }, shown.text)
       wizards.set(key, { wizard, base, message: sent.message_id })
     })
 
@@ -659,8 +670,8 @@ const run = Effect.gen(function*() {
         const made = yield* peer.request("space.create", {
           name: effect.name,
           folder: effect.folder,
-          ...(agent === undefined ? {} : { agent: agent.name }),
-          ...(agent === undefined || effect.task === undefined ? {} : { task: effect.task })
+          // No task: Claude starts idle, and the owner writes to it in the new topic.
+          ...(agent === undefined ? {} : { agent: agent.name })
         }).pipe(Effect.result)
         if (made._tag === "Failure") {
           open.wizard = { ...open.wizard, step: { kind: "said", text: `⚠️ Cannot make **${effect.name}**: ${made.failure.message}` } }
@@ -676,7 +687,7 @@ const run = Effect.gen(function*() {
       } else if (effect?.kind === "closeSpace") {
         yield* closeSpace(s, effect.topic)
       } else if (effect?.kind === "newTab") {
-        open.wizard = { ...open.wizard, step: { kind: "said", text: yield* openTab(s, effect.topic, "", "") } }
+        open.wizard = { ...open.wizard, step: { kind: "said", text: yield* openTab(s, effect.topic, "", ""), topic: effect.topic } }
         yield* showWizard(s, open)
       } else if (effect?.kind === "closeTab") {
         yield* closeTab(effect.thread)

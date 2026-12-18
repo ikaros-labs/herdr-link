@@ -91,7 +91,6 @@ export type Step =
   | { readonly kind: "folder"; readonly dir: string; readonly page: number; readonly entries: ReadonlyArray<string> }
   | { readonly kind: "newFolder" }
   | { readonly kind: "name"; readonly folder: string; readonly make: boolean; readonly suggested: string }
-  | { readonly kind: "task"; readonly name: string; readonly folder: string; readonly make: boolean }
   | { readonly kind: "creating"; readonly name: string }
   | { readonly kind: "created"; readonly name: string; readonly folder: string; readonly topic?: string }
   | { readonly kind: "close"; readonly page: number; readonly topics: ReadonlyArray<string> }
@@ -101,7 +100,7 @@ export type Step =
   | { readonly kind: "tabs"; readonly topic: string }
   | { readonly kind: "tabClose"; readonly topic: string; readonly threads: ReadonlyArray<string> }
   | { readonly kind: "tabList"; readonly topic: string }
-  | { readonly kind: "said"; readonly text: string }
+  | { readonly kind: "said"; readonly text: string; readonly topic?: string }
   | { readonly kind: "cancelled" }
   | { readonly kind: "expired" }
 
@@ -115,8 +114,8 @@ export interface Wizard {
 
 export type Effect =
   | { readonly kind: "ask"; readonly prompt: string }
-  /** `make`: the folder is new (`~/<typed>`); the adapter makes it first. */
-  | { readonly kind: "create"; readonly name: string; readonly folder: string; readonly make: boolean; readonly task?: string }
+  /** `make`: the folder is new (`~/<typed>`); the adapter makes it first. No task: the owner starts in the topic. */
+  | { readonly kind: "create"; readonly name: string; readonly folder: string; readonly make: boolean }
   | { readonly kind: "closeSpace"; readonly topic: string }
   | { readonly kind: "newTab"; readonly topic: string }
   | { readonly kind: "closeTab"; readonly thread: string }
@@ -179,14 +178,30 @@ const where = (folder: string, home: string) => {
 const stateIcon: Record<string, string> = { working: "⏳", done: "✅", blocked: "⚠️", idle: "💤", error: "❌", gone: "⏹" }
 const tabLine = (tab: Tab) => `${tab.label} ${stateIcon[tab.state ?? ""] ?? "•"} ${tab.state ?? "starting"}`
 
-/** The message for the wizard's step: text (Markdown) and buttons. */
-export const view = (wizard: Wizard, ctx: Context): { readonly text: string; readonly actions: ReadonlyArray<Action> } => {
+/** A button that opens a URL (a topic), not a callback. */
+export interface Link {
+  readonly label: string
+  readonly url: string
+}
+
+export interface View {
+  readonly text: string
+  readonly actions: ReadonlyArray<Action>
+  /** URL buttons, after the actions, one per row. */
+  readonly links?: ReadonlyArray<Link>
+}
+
+/** At most this many topic buttons under the list. */
+export const maxLinks = 20
+
+/** The message for the wizard's step: text (Markdown), buttons, and links to topics. */
+export const view = (wizard: Wizard, ctx: Context): View => {
   const step = wizard.step
   const cancel = button(wizard, "x", "Cancel")
   const space = (topic: string) => ctx.spaces.find((sp) => sp.topic === topic)
-  const named = (topic: string, name: string) => {
-    const link = ctx.link(topic)
-    return link === undefined ? `**${name}**` : `[${name}](${link})`
+  const open = (topic: string | undefined, name: string): Array<Link> => {
+    const url = topic === undefined ? undefined : ctx.link(topic)
+    return url === undefined ? [] : [{ label: `💬 Open ${short(name, 20)}`, url }]
   }
   switch (step.kind) {
     case "menu": {
@@ -230,18 +245,10 @@ export const view = (wizard: Wizard, ctx: Context): { readonly text: string; rea
         ]
       }
     }
-    case "task":
-      return {
-        text: `➕ **${step.name}** · \`${where(step.folder, ctx.home)}\``,
-        actions: [button(wizard, "skip", "Skip"), cancel]
-      }
     case "creating":
       return { text: `⏳ Making **${step.name}**…`, actions: [] }
     case "created":
-      return {
-        text: `✅ space **${step.name}** in \`${step.folder}\`${step.topic === undefined ? "" : `: ${named(step.topic, "open its topic")}`}`,
-        actions: []
-      }
+      return { text: `✅ **${step.name}** · \`${step.folder}\``, actions: [], links: open(step.topic, step.name) }
     case "close":
       return {
         text: step.topics.length === 0 ? "No spaces to close." : "✖️ **Close which space?**",
@@ -268,9 +275,11 @@ export const view = (wizard: Wizard, ctx: Context): { readonly text: string; rea
         text: ctx.spaces.length === 0
           ? "No spaces yet."
           : ["📋 **Spaces**", ...ctx.spaces.map((sp) =>
-            `• ${named(sp.topic, sp.name)}: ${sp.tabs.length === 0 ? "no tabs" : sp.tabs.map(tabLine).join(", ")}`
+            `• **${sp.name}**: ${sp.tabs.length === 0 ? "no tabs" : sp.tabs.map(tabLine).join(", ")}`
           )].join("\n"),
-        actions: [button(wizard, "menu", "⬅ Back")]
+        actions: [button(wizard, "menu", "⬅ Back")],
+        // One button per space: a tap opens its topic.
+        links: ctx.spaces.slice(0, maxLinks).flatMap((sp) => open(sp.topic, sp.name))
       }
     case "tabs": {
       const sp = space(step.topic)
@@ -307,7 +316,7 @@ export const view = (wizard: Wizard, ctx: Context): { readonly text: string; rea
       }
     }
     case "said":
-      return { text: step.text, actions: [] }
+      return { text: step.text, actions: [], links: open(step.topic, space(step.topic ?? "")?.name ?? "the space") }
     case "cancelled":
       return { text: "Cancelled.", actions: [] }
     case "expired":
@@ -344,7 +353,9 @@ const go = (wizard: Wizard, step: Step, effect?: Effect): Outcome => ({
 })
 
 const askName: Effect = { kind: "ask", prompt: "Or reply with another name" }
-const askTask: Effect = { kind: "ask", prompt: "First task for Claude? (optional)" }
+/** After the name, the space is made at once: no first task (the owner writes in its topic). */
+const create = (wizard: Wizard, name: string, folder: string, make: boolean): Outcome =>
+  go(wizard, { kind: "creating", name }, { kind: "create", name, folder, make })
 
 /** A button press. An action that does not fit the step changes nothing. */
 export const press = (wizard: Wizard, action: string, ctx: Context): Outcome => {
@@ -388,12 +399,7 @@ export const press = (wizard: Wizard, action: string, ctx: Context): Outcome => 
       break
     case "name":
       if (action === "new") return go(wizard, folderStep(ctx.home, 0, ctx.home))
-      if (action === "un") return go(wizard, { kind: "task", name: step.suggested, folder: step.folder, make: step.make }, askTask)
-      break
-    case "task":
-      if (action === "skip") {
-        return go(wizard, { kind: "creating", name: step.name }, { kind: "create", name: step.name, folder: step.folder, make: step.make })
-      }
+      if (action === "un") return create(wizard, step.suggested, step.folder, step.make)
       break
     case "close": {
       if (action === "q-" || action === "q+") return go(wizard, closeStep(Math.max(0, step.page + (action === "q+" ? 1 : -1)), ctx))
@@ -411,7 +417,7 @@ export const press = (wizard: Wizard, action: string, ctx: Context): Outcome => 
       }
       break
     case "tabs":
-      if (action === "tnew") return go(wizard, { kind: "said", text: "➕ Opening a new tab…" }, { kind: "newTab", topic: step.topic })
+      if (action === "tnew") return go(wizard, { kind: "said", text: "➕ Opening a new tab…", topic: step.topic }, { kind: "newTab", topic: step.topic })
       if (action === "tclose") {
         const tabs = ctx.spaces.find((s) => s.topic === step.topic)?.tabs ?? []
         return go(wizard, { kind: "tabClose", topic: step.topic, threads: tabs.slice(0, 3 * perPage).map((tab) => tab.thread) })
@@ -441,9 +447,9 @@ export const press = (wizard: Wizard, action: string, ctx: Context): Outcome => 
 }
 
 /** Whether the wizard waits for a typed answer (the owner's next message in its chat). */
-export const waitsForText = (wizard: Wizard) => ["newFolder", "name", "task"].includes(wizard.step.kind)
+export const waitsForText = (wizard: Wizard) => ["newFolder", "name"].includes(wizard.step.kind)
 
-/** The owner's typed answer: a new folder's name, the space's name, or its first task. */
+/** The owner's typed answer: a new folder's name, or the space's name. */
 export const typed = (wizard: Wizard, text: string, ctx: Context): Outcome => {
   if (ctx.now > wizard.expires) return go(wizard, { kind: "expired" })
   const step = wizard.step
@@ -458,17 +464,7 @@ export const typed = (wizard: Wizard, text: string, ctx: Context): Outcome => {
       }
       return go(wizard, nameStep(folder, !existsSync(folder), ctx), askName)
     }
-    return go(wizard, { kind: "task", name: freeName(name, ctx.spaces), folder: step.folder, make: step.make }, askTask)
-  }
-  if (step.kind === "task") {
-    const task = text.trim()
-    return go(wizard, { kind: "creating", name: step.name }, {
-      kind: "create",
-      name: step.name,
-      folder: step.folder,
-      make: step.make,
-      ...(task === "" ? {} : { task })
-    })
+    return create(wizard, freeName(name, ctx.spaces), step.folder, step.make)
   }
   return { wizard }
 }
