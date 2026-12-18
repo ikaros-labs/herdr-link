@@ -176,3 +176,174 @@ export const withoutBotName = (text: string, bot: string): string | undefined =>
   if (head[2]!.toLowerCase() !== bot.toLowerCase()) return undefined
   return `/${head[1]}${text.trimStart().slice(head[0].length)}`
 }
+
+// Rich messages (Bot API 10.1+): the agent's Markdown goes to Telegram as it is
+
+/** Telegram's limits for one rich message (UTF-16 safe margin under 32768; blocks counted with margin). */
+export const richMaxChars = 32000
+export const richMaxBlocks = 480
+
+/** The raw HTML tags rich Markdown keeps; Telegram drops any other tag silently (its text too, for `<word>`). */
+const richTags = new Set(["u", "ins", "sup", "sub", "tg-spoiler", "details", "summary", "tg-collage", "tg-slideshow"])
+
+/** A fence line: its marker (``` or ~~~, 3+) and what follows. */
+const fenceOf = (line: string) => /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
+
+/** Applies `change` to the text outside fenced code blocks and inline code spans. */
+const outsideCode = (text: string, change: (prose: string) => string) => {
+  const out: Array<string> = []
+  let fence: string | undefined
+  let prose: Array<string> = []
+  const flush = () => {
+    if (prose.length === 0) return
+    // Inline code spans (a run of backticks to the same run) stay as they are.
+    out.push(prose.join("\n").split(/(`+[^`]*?`+)/).map((part, i) => (i % 2 === 1 ? part : change(part))).join(""))
+    prose = []
+  }
+  for (const line of text.split("\n")) {
+    const open = fenceOf(line)
+    if (fence === undefined && open !== null) {
+      flush()
+      fence = open[1]![0]!.repeat(open[1]!.length)
+      out.push(line)
+    } else if (fence !== undefined) {
+      out.push(line)
+      if (open !== null && open[1]!.startsWith(fence) && open[2]!.trim() === "") fence = undefined
+    } else prose.push(line)
+  }
+  flush()
+  return out.join("\n")
+}
+
+/**
+ * An agent's Markdown made safe for rich messages, and nothing more: `<kbd>X</kbd>`
+ * becomes `X` as code, `<br>` a line break (a space in a table row), and any other
+ * raw tag Telegram does not keep (`<div>`, `<T>`, `<!-- -->`) is escaped so it shows
+ * literally instead of vanishing. Code, autolinks and the kept tags are untouched.
+ */
+export const richMarkdown = (text: string) =>
+  outsideCode(text, (prose) =>
+    prose
+      .split("\n")
+      .map((line) => {
+        const inTable = /^\s*\|/.test(line)
+        return line
+          .replace(/<kbd>([^<]*)<\/kbd>/gi, (_, key: string) => (key.includes("`") ? key : `\`${key}\``))
+          .replace(/<br\s*\/?>/gi, inTable ? " " : "\\\n")
+          .replace(/<(!--|\/?([A-Za-z][\w-]*))([^<>]*)>/g, (tag, head: string, name: string | undefined, rest: string) => {
+            if (name !== undefined && richTags.has(name.toLowerCase())) return tag
+            if (name !== undefined && /^[:@]/.test(rest)) return tag // an autolink: <https://…>, <me@x.org>
+            if (head === "!--" || name !== undefined) return `\\${tag}`
+            return tag
+          })
+      })
+      .join("\n"))
+
+/** The tab's label as its own first paragraph, so a leading `# heading` stays a heading. */
+export const richLabelled = (label: string, text: string) => (text.trim() === "" ? text : `**${label}** ·\n\n${text}`)
+
+/** About how many blocks Telegram counts for a line (a list item or quote line holds a paragraph too). */
+const blockWeight = (line: string) => (line.trim() === "" ? 0 : /^\s*([-*+]|\d+[.)]|>)\s/.test(line) ? 2 : 1)
+
+/**
+ * Splits rich Markdown under Telegram's limits, on block boundaries (blank
+ * lines outside code; never inside a table or a fence). A single block too
+ * big for one message (a huge code block) is cut by lines, its fence closed
+ * and reopened with the same language.
+ */
+export const splitRich = (text: string, maxChars = richMaxChars, maxBlocks = richMaxBlocks): Array<string> => {
+  // Blocks: runs of lines between blank lines, a fenced block kept whole.
+  const blocks: Array<{ text: string; weight: number; fence?: string }> = []
+  let current: Array<string> = []
+  let fence: { marker: string; open: string } | undefined
+  const push = () => {
+    if (current.length === 0) return
+    const body = current.join("\n")
+    blocks.push({ text: body, weight: current.reduce((sum, line) => sum + blockWeight(line), 0), ...(fence === undefined ? {} : { fence: fence.open }) })
+    current = []
+  }
+  for (const line of text.split("\n")) {
+    const mark = fenceOf(line)
+    if (fence === undefined) {
+      if (mark !== null) {
+        push()
+        fence = { marker: mark[1]![0]!.repeat(mark[1]!.length), open: line }
+        current.push(line)
+      } else if (line.trim() === "") push()
+      else current.push(line)
+    } else {
+      current.push(line)
+      if (mark !== null && mark[1]!.startsWith(fence.marker) && mark[2]!.trim() === "") {
+        // A whole fenced block is one block.
+        blocks.push({ text: current.join("\n"), weight: 1, fence: fence.open })
+        current = []
+        fence = undefined
+      }
+    }
+  }
+  if (fence !== undefined) blocks.push({ text: current.join("\n"), weight: 1, fence: fence.open }), current = []
+  push()
+
+  // A block over the limit alone: cut by lines (a fence closed and reopened on each piece).
+  const pieces: Array<{ text: string; weight: number }> = []
+  for (const block of blocks) {
+    if ([...block.text].length <= maxChars && block.weight <= maxBlocks) {
+      pieces.push(block)
+      continue
+    }
+    const open = block.fence
+    const lines = block.text.split("\n")
+    const body = open === undefined ? lines : lines.slice(1, fenceOf(lines.at(-1) ?? "") !== null && lines.length > 1 ? -1 : undefined)
+    const close = open === undefined ? "" : open.trimStart().match(/^(`{3,}|~{3,})/)![1]!
+    let part: Array<string> = []
+    let size = 0
+    const room = maxChars - (open === undefined ? 0 : open.length + close.length + 2)
+    const emit = () => {
+      if (part.length === 0) return
+      const inner = part.join("\n")
+      pieces.push({ text: open === undefined ? inner : `${open}\n${inner}\n${close}`, weight: open === undefined ? part.length : 1 })
+      part = []
+      size = 0
+    }
+    for (const line of body) {
+      const len = [...line].length + 1
+      if (len > room) {
+        // One line longer than a message: cut it.
+        emit()
+        const chars = [...line]
+        for (let i = 0; i < chars.length; i += room) {
+          part = [chars.slice(i, i + room).join("")]
+          emit()
+        }
+        continue
+      }
+      if (size + len > room || (open === undefined && part.length + 1 > maxBlocks)) emit()
+      part.push(line)
+      size += len
+    }
+    emit()
+  }
+
+  // Pack pieces into messages.
+  const out: Array<string> = []
+  let chunk: Array<{ text: string; weight: number }> = []
+  let chars = 0
+  let weight = 0
+  for (const piece of pieces) {
+    const len = [...piece.text].length + 2
+    if (chunk.length > 0 && (chars + len > maxChars || weight + piece.weight > maxBlocks)) {
+      // A heading goes with its section: one that would end a message starts the next.
+      const carried: Array<{ text: string; weight: number }> = []
+      while (chunk.length > 1 && /^ {0,3}#{1,6}\s/.test(chunk.at(-1)!.text) && !chunk.at(-1)!.text.includes("\n")) carried.unshift(chunk.pop()!)
+      out.push(chunk.map((part) => part.text).join("\n\n"))
+      chunk = carried
+      chars = carried.reduce((sum, part) => sum + [...part.text].length + 2, 0)
+      weight = carried.reduce((sum, part) => sum + part.weight, 0)
+    }
+    chunk.push(piece)
+    chars += len
+    weight += piece.weight
+  }
+  if (chunk.length > 0) out.push(chunk.map((part) => part.text).join("\n\n"))
+  return out.length === 0 ? [text] : out
+}

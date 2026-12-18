@@ -73,6 +73,18 @@ change the config or the chat protocol). Where it's heading:
   a group) act exactly as without it. A command for another bot is ignored,
   never forwarded to an agent, and commands now work in a space whose topic
   has no tab yet.
+- Telegram: an agent's replies and its progress messages are rich messages
+  (Bot API 10.1+, `sendRichMessage`): its Markdown reaches Telegram as
+  written, so headings, tables, task lists, footnotes, code blocks with their
+  language, quotes, `<details>` and `==marks==` render instead of showing as
+  raw pipes and hashes. The tab's label is its own first line, so a reply that
+  starts with `# heading` keeps it. Raw HTML Telegram would drop shows
+  literally (`<kbd>X</kbd>` as code). A long reply is split at 32768
+  characters / 500 blocks between blocks, a heading kept with its section, a
+  too-big code block cut by lines with its fence reopened. Buttons stay; if
+  Telegram refuses a rich message, it is sent once more as before (HTML) with
+  a warning in the log. Bot replies, wizards and the DM stay plain HTML, now
+  cut at 4096 by the adapter (a `/screen` keeps its last lines).
 - `layout = core`: Claude's "trust this folder?" is answered one key at a
   time, each after looking at the screen: `down` while the cursor is on "No,
   exit", `enter` only once it shows on "Yes", and once. Sending both keys

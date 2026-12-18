@@ -86,7 +86,8 @@ adapters. Each port is an Effect `Context.Service`; tests use fakes.
 - `src/adapters/discord/main.ts`: the Discord adapter, its own process.
 - `src/adapters/telegram/`: the Telegram adapter (`main.ts`: Bot API through
   `fetch` and long polling, no SDK; `Text.ts`: Markdown → Telegram HTML,
-  command arguments parsed from text, the `/` menu).
+  rich Markdown made safe and split (`richMarkdown`, `splitRich`), command
+  arguments parsed from text, the `/` menu).
 - `src/cli/`: the `herdr-link` command (`main.ts` dispatches; `init`,
   `doctor`, `service`, `hooks`, Discord REST for setup, local probes).
 - `docs/`: user docs (configuration, agents, writing an adapter,
@@ -343,9 +344,20 @@ topics every minute and reports `thread.deleted`; a closed topic
 (`forum_topic_closed`) is reported at once and then deleted. Sending to a
 deleted topic fails ("message thread not found"), never lands in General. In
 a topic, a message that replies to nothing has `reply_to_message` = the
-topic's creation message. HTML parse mode (`<b>`, `<pre><code
-class="language-x">`, `<blockquote>`); refused markup is resent plain. Text
-4096, callback data 64 bytes (longer action ids get short keys in memory),
+topic's creation message. A tab's posts (agent replies, progress) are rich
+messages (Bot API 10.1+, verified live 2026-12-18): `sendRichMessage` with
+`rich_message: {markdown}` (GFM: headings, tables ≤ 20 columns, task lists,
+footnotes, code with language, `<details>`, `==mark==`, math; limits 32768
+chars, 500 blocks counting list items and table rows, 16 levels), answered
+with `Message.rich_message.blocks` and no `text`; inline buttons work;
+`editMessageText` takes `rich_message` (and a plain `text` edit of a rich
+message works). Raw tags other than u, ins, sup, sub, tg-spoiler, details,
+summary, collage, slideshow are dropped silently, their text kept, so the
+adapter escapes them first. A refused rich message is resent as HTML with a
+WARN. The adapter advertises a large `maxText` and splits itself (rich on
+block boundaries, HTML at 4096). Everything else is HTML parse mode (`<b>`,
+`<pre><code class="language-x">`, `<blockquote>`); refused markup is resent
+plain. Text 4096, callback data 64 bytes (longer action ids get short keys in memory),
 rate limits ~20 messages a minute per group (429 `retry_after`: waited up to
 20 s). One `getUpdates` reader per token (409 otherwise). Private chats with
 the bot may have topics on (messages carry a thread id; replies to the chat

@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest"
 import { allSpecs, helpText, menuOf } from "../src/adapters/telegram/Help.ts"
-import { buttonRows, menu, parseCommand, toHtml, usage, withoutBotName } from "../src/adapters/telegram/Text.ts"
+import { buttonRows, menu, parseCommand, richLabelled, richMarkdown, splitRich, toHtml, usage, withoutBotName } from "../src/adapters/telegram/Text.ts"
 import { specs as commandSpecs } from "../src/bridge/Commands.ts"
 import { exitPlan, isTab, labelled, ownCommand, topicOf, Topics } from "../src/adapters/telegram/Topics.ts"
 import type { CommandSpec } from "../src/protocol/Chat.ts"
@@ -215,5 +215,98 @@ describe("buttons and @bot", () => {
     }
     assert.isUndefined(withoutBotName("/space@other_bot", "herdr_bot"))
     assert.strictEqual(withoutBotName("plain text @herdr_bot", "herdr_bot"), "plain text @herdr_bot")
+  })
+})
+
+describe("rich messages", () => {
+  it("passes the agent's Markdown through: headings, tables, task lists, footnotes, code, kept tags", () => {
+    const md = [
+      "# Release check",
+      "",
+      "| Step | State |",
+      "|:-----|:-----:|",
+      "| build | ✅ |",
+      "",
+      "- [x] typecheck",
+      "- [ ] fix the login test",
+      "",
+      "==Important== see the note[^1], <u>this</u>, H<sub>2</sub>O, <tg-spoiler>secret</tg-spoiler>.",
+      "",
+      "<details><summary>More</summary>",
+      "",
+      "inside",
+      "",
+      "</details>",
+      "",
+      "```ts",
+      "const a: Array<string> = [] // <kbd>x</kbd> stays",
+      "```",
+      "",
+      "[^1]: A footnote. See <https://example.com> or <me@example.com>."
+    ].join("\n")
+    assert.strictEqual(richMarkdown(md), md)
+  })
+
+  it("makes raw HTML Telegram would drop show instead: <kbd> as code, <br>, other tags escaped", () => {
+    assert.strictEqual(richMarkdown("Press <kbd>Ctrl</kbd>+<kbd>C</kbd>."), "Press `Ctrl`+`C`.")
+    assert.strictEqual(richMarkdown("one<br>two"), "one\\\ntwo")
+    assert.strictEqual(richMarkdown("| a<br/>b | c |"), "| a b | c |")
+    assert.strictEqual(richMarkdown("returns Promise<T> or <div class=\"x\">"), "returns Promise\\<T> or \\<div class=\"x\">")
+    assert.strictEqual(richMarkdown("<!-- note --> and </span>"), "\\<!-- note --> and \\</span>")
+    assert.strictEqual(richMarkdown("a < b and c > d"), "a < b and c > d")
+    // Not inside code: spans and fences stay as written.
+    assert.strictEqual(richMarkdown("`<div>` and ``<kbd>x</kbd>``"), "`<div>` and ``<kbd>x</kbd>``")
+    assert.strictEqual(richMarkdown("~~~html\n<div><kbd>x</kbd></div>\n~~~\n<div>"), "~~~html\n<div><kbd>x</kbd></div>\n~~~\n\\<div>")
+  })
+
+  it("puts the tab's label on its own first paragraph, so a leading heading stays a heading", () => {
+    assert.strictEqual(richLabelled("✳️1", "# Done\n\nAll green."), "**✳️1** ·\n\n# Done\n\nAll green.")
+    assert.strictEqual(richLabelled("✳️1", ""), "")
+  })
+
+  it("splits only past the rich limits, on block boundaries, never inside a table or a fence", () => {
+    const short = "# a\n\n| x | y |\n|---|---|\n| 1 | 2 |"
+    assert.deepStrictEqual(splitRich(short), [short])
+    // By characters: paragraphs packed up to the limit.
+    const para = "word ".repeat(39).trim() // 194 chars
+    const parts = splitRich(Array.from({ length: 10 }, () => para).join("\n\n"), 600)
+    assert.isAbove(parts.length, 1)
+    for (const part of parts) {
+      assert.isAtMost([...part].length, 600)
+      assert.notMatch(part, /^\n|\n$/)
+    }
+    assert.strictEqual(parts.join("\n\n"), Array.from({ length: 10 }, () => para).join("\n\n"))
+    // A heading never ends a message: it starts the next, with its section.
+    const sections = Array.from({ length: 12 }, (_, i) => `## Part ${i}\n\n${para}`).join("\n\n")
+    const bySection = splitRich(sections, 700)
+    assert.isAbove(bySection.length, 2)
+    for (const part of bySection) {
+      assert.match(part, /^## Part \d+\n\n/)
+      assert.match(part, /word$/)
+    }
+    // A table stays whole.
+    const table = ["| a | b |", "|---|---|", ...Array.from({ length: 30 }, (_, i) => `| ${i} | x |`)].join("\n")
+    const withTable = splitRich(`${para}\n\n${table}\n\n${para}`, 400)
+    assert.isTrue(withTable.some((part) => part.includes(table)))
+    // By blocks: 600 list items → parts under the block limit (an item counts 2).
+    const list = Array.from({ length: 600 }, (_, i) => `- item ${i}`).join("\n\n")
+    const byBlocks = splitRich(list)
+    assert.isAbove(byBlocks.length, 1)
+    for (const part of byBlocks) assert.isAtMost(part.split("\n\n").length * 2, 480)
+  })
+
+  it("cuts a code block too big for one message by lines, its fence closed and reopened", () => {
+    const code = "```python\n" + Array.from({ length: 100 }, (_, i) => `print(${i})  # ${"x".repeat(20)}`).join("\n") + "\n```"
+    const parts = splitRich(`intro\n\n${code}`, 1000)
+    assert.isAbove(parts.length, 2)
+    assert.match(parts[0]!, /^intro\n\n```python\n/)
+    for (const part of parts) {
+      assert.isAtMost([...part].length, 1000)
+      assert.match(part, /\n```$/) // every part closes its fence
+      assert.strictEqual(part.split("\n").filter((line) => line.startsWith("```")).length, 2)
+    }
+    for (const part of parts.slice(1)) assert.match(part, /^```python\n/) // and reopens it with the language
+    const lines = parts.flatMap((part) => part.split("\n").filter((line) => line.startsWith("print(")))
+    assert.deepStrictEqual(lines, Array.from({ length: 100 }, (_, i) => `print(${i})  # ${"x".repeat(20)}`))
   })
 })

@@ -43,7 +43,8 @@ import { AdapterToBridge, BridgeToAdapter } from "../../protocol/Methods.ts"
 import * as Peer from "../../protocol/Peer.ts"
 import * as StdioTransport from "../../protocol/StdioTransport.ts"
 import { helpText, menuOf } from "./Help.ts"
-import { buttonRows, parseCommand, toHtml, withoutBotName } from "./Text.ts"
+import { chunk } from "../../bridge/Text.ts"
+import { buttonRows, parseCommand, richLabelled, richMarkdown, splitRich, toHtml, withoutBotName } from "./Text.ts"
 import { exitHint, exitPlan, isTab, labelled, ownCommand, topicOf, Topics } from "./Topics.ts"
 import * as Wizard from "./Wizard.ts"
 
@@ -55,7 +56,11 @@ const Config = Schema.Struct({ owner: UserId, group: ChatId })
 type Config = typeof Config.Type
 
 const version = "0.0.1"
-const maxText = 4096
+/** One plain (HTML) message: Telegram's 4096, with room for the markup Markdown turns into. */
+const maxHtmlText = 4000
+
+/** What the adapter takes in one `message.post` (the bridge splits only past it). */
+const wholeText = 262_144
 const maxActions = 24
 /** Telegram's limit for callback data. Longer action ids are mapped to short keys. */
 const maxCallbackBytes = 64
@@ -276,10 +281,76 @@ const keyboard = (actions: ReadonlyArray<Action>, links: ReadonlyArray<Wizard.Li
 const cannotParse = (error: unknown) => error instanceof Peer.RpcError && /can't parse entities/i.test(error.message)
 
 /** Sends Markdown as HTML; if Telegram refuses the markup, the same text plain. */
-const sendText = (base: Record<string, unknown>, text: string) =>
-  telegram<TgMessage>("sendMessage", { ...base, text: toHtml(text), parse_mode: "HTML" }).pipe(
+/** One plain message, as HTML (plain text if Telegram refuses the markup), fitted to 4096. */
+const sendText = (base: Record<string, unknown>, long: string) => {
+  const text = htmlFit(long)
+  return telegram<TgMessage>("sendMessage", { ...base, text: toHtml(text), parse_mode: "HTML" }).pipe(
     Effect.catchIf(cannotParse, () => telegram<TgMessage>("sendMessage", { ...base, text }))
   )
+}
+
+/** Markdown cut for plain messages (code fences kept balanced). */
+const htmlParts = (text: string) => (text.length <= maxHtmlText ? [text] : chunk(text, maxHtmlText))
+
+/**
+ * Text for one plain message (edits, command answers cannot be split): a code
+ * block (/screen) keeps its last lines, anything else its start and "…".
+ */
+const htmlFit = (text: string) => {
+  if (text.length <= maxHtmlText) return text
+  if (text.startsWith("```\n") && text.endsWith("\n```")) {
+    const lines = text.slice(4, -4).split("\n")
+    while (lines.length > 1 && lines.join("\n").length + 8 > maxHtmlText) lines.shift()
+    return "```\n" + lines.join("\n").slice(-(maxHtmlText - 8)) + "\n```"
+  }
+  return `${text.slice(0, maxHtmlText - 1)}…`
+}
+
+/** Messages sent as rich messages (edited as such), in memory; the oldest forgotten past 2000. */
+const richSent = new Set<number>()
+const rememberRich = (id: number) => {
+  richSent.add(id)
+  if (richSent.size > 2000) richSent.delete(richSent.values().next().value!)
+}
+
+/** A tab's text with its label as the first paragraph, made safe for rich Markdown. */
+const richOf = (place: Place, text: string) => {
+  const tab = place.kind === "thread" ? topics.tabs.get(place.thread) : undefined
+  const body = richMarkdown(text)
+  return tab === undefined ? body : richLabelled(tab.label, body)
+}
+
+/**
+ * A tab's text as rich messages (headings, tables, task lists… as the agent
+ * wrote them), split under Telegram's limits, buttons on the last. If Telegram
+ * refuses, once with a WARN, then the same text the plain way.
+ */
+const sendRich = (place: Place, base: Record<string, unknown>, markup: Record<string, unknown>, text: string, plain: () => Effect.Effect<Array<TgMessage>, Peer.RpcError>) =>
+  Effect.gen(function*() {
+    const parts = splitRich(richOf(place, text))
+    const sent: Array<TgMessage> = []
+    for (const [index, part] of parts.entries()) {
+      const last = index === parts.length - 1
+      const message = yield* telegram<TgMessage>("sendRichMessage", {
+        ...(index === 0 ? base : withoutReply(base)),
+        ...(last ? markup : {}),
+        rich_message: { markdown: part }
+      }).pipe(Effect.result)
+      if (message._tag === "Failure") {
+        if (index > 0) return yield* message.failure // part of it is out: not twice
+        yield* Effect.logWarning(`sendRichMessage refused (${message.failure.message}); sending it as plain text`)
+        return yield* plain()
+      }
+      rememberRich(message.success.message_id)
+      sent.push(message.success)
+    }
+    return sent
+  })
+
+const withoutReply = (base: Record<string, unknown>) => {
+  const { reply_parameters: _, ...rest } = base
+  return rest
+}
 
 const sendFile = (base: Record<string, unknown>, path: string, name: string | undefined, extra: Record<string, unknown>) =>
   Effect.gen(function*() {
@@ -354,7 +425,10 @@ const handlers = (): Peer.Handlers<typeof BridgeToAdapter> => ({
           commands: true,
           edit: true,
           files: true,
-          maxText,
+          // The adapter splits itself: a tab's text as rich messages on block
+          // boundaries (32768 each), the rest as plain messages at 4096. The
+          // bridge would cut mid-block and label every piece.
+          maxText: wholeText,
           maxActions
         }
       }
@@ -437,22 +511,53 @@ const handlers = (): Peer.Handlers<typeof BridgeToAdapter> => ({
       const markup = actions === undefined ? {} : { reply_markup: keyboard(actions) }
       const all = files ?? []
       let first: TgMessage | undefined
-      if (text !== "" || all.length === 0) {
-        first = yield* sendText({ ...base, ...markup, link_preview_options: { is_disabled: true } }, text === "" ? " " : said(place, text))
+      const spoke: Array<TgMessage> = []
+      // Plain (HTML): cut at Telegram's 4096, buttons on the last part.
+      const plain = () =>
+        Effect.gen(function*() {
+          const parts = htmlParts(said(place, text))
+          const out: Array<TgMessage> = []
+          for (const [index, part] of parts.entries()) {
+            const last = index === parts.length - 1
+            out.push(yield* sendText({ ...(index === 0 ? base : withoutReply(base)), ...(last ? markup : {}), link_preview_options: { is_disabled: true } }, part))
+          }
+          return out
+        })
+      if (text === "" && all.length === 0) {
+        first = yield* sendText({ ...base, ...markup }, " ")
+      } else if (text !== "") {
+        // A tab's text (the agent's reply, its progress) is rich; the DM stays plain.
+        const sent = place.kind === "thread" && isTab(place.thread) ? yield* sendRich(place, base, all.length === 0 ? markup : {}, text, plain) : yield* plain()
+        spoke.push(...sent)
+        first = sent[0]
       }
       for (const [index, file] of all.entries()) {
         const last = index === all.length - 1
         const sent = yield* sendFile({ ...target(s, place), ...quiet }, file.path, file.name, first === undefined && last ? markup : {})
         first ??= sent
       }
-      if (place.kind === "thread" && isTab(place.thread)) topics.spoke(String(first!.message_id), place.thread)
+      if (place.kind === "thread" && isTab(place.thread)) {
+        for (const message of [first!, ...spoke]) topics.spoke(String(message.message_id), place.thread)
+      }
       return { message: MessageId.make(String(first!.message_id)) }
     }),
 
   "message.edit": ({ place, message, text, actions }) =>
     Effect.gen(function*() {
       const s = yield* current()
-      yield* edit({ chat_id: target(s, place).chat_id, message_id: Number(message) }, text === undefined ? undefined : said(place, text), actions)
+      const base = { chat_id: target(s, place).chat_id, message_id: Number(message) }
+      if (text !== undefined && richSent.has(Number(message))) {
+        // Sent rich, edited rich (a status line with the agent's notes); plain if Telegram refuses.
+        const markup = actions === undefined ? {} : { reply_markup: keyboard(actions) }
+        const notModified = (error: Peer.RpcError) => /message is not modified/i.test(error.message)
+        const rich = yield* telegram("editMessageText", { ...base, ...markup, rich_message: { markdown: splitRich(richOf(place, text))[0]! } }).pipe(
+          Effect.catchIf(notModified, () => Effect.void),
+          Effect.result
+        )
+        if (rich._tag === "Success") return {}
+        yield* Effect.logWarning(`rich editMessageText refused (${rich.failure.message}); editing it as plain text`)
+      }
+      yield* edit(base, text === undefined ? undefined : htmlFit(said(place, text)), actions)
       return {}
     }),
 
