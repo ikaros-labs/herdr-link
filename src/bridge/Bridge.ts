@@ -49,6 +49,7 @@ import { folderName } from "../protocol/Names.ts"
 import type { AdapterToBridge, Params, Result } from "../protocol/Methods.ts"
 import { RpcError } from "../protocol/Peer.ts"
 import type { HookMessage, Question } from "./Hooks.ts"
+import * as Labels from "./Labels.ts"
 import * as Modes from "./Modes.ts"
 import * as Questions from "./Questions.ts"
 import * as Settings from "./Settings.ts"
@@ -218,6 +219,8 @@ export const run = Effect.fnUntraced(function*(options: {
   readonly settingsFile?: string
   /** Voice notes to text; without it every voice note gets "Couldn't transcribe". */
   readonly transcriber?: Transcribe.Transcriber
+  /** At most one rename of a thread per this long (titles; names given in herdr go at once). Default 10 minutes. */
+  readonly renameEvery?: Duration.Input
 }) {
   const { core, agents } = options
   const settingsFile = options.settingsFile ?? Settings.file()
@@ -324,6 +327,43 @@ export const run = Effect.fnUntraced(function*(options: {
     Effect.catch((error) => Effect.logWarning(`cannot read herdr spaces: ${error.message}`))
   )
 
+  /** Threads renamed after their tab's title: at most once a window each (`adapter\0tab`). */
+  const renames = new Labels.Renames(Duration.toMillis(Duration.fromInputUnsafe(options.renameEvery ?? Duration.minutes(10))))
+  /** Trailing renames waiting for their window (due times, ms). */
+  const retitles = new Set<number>()
+  const retitleAt = (due: number) =>
+    Effect.gen(function*() {
+      if (retitles.has(due)) return
+      retitles.add(due)
+      const now = yield* Clock.currentTimeMillis
+      yield* Effect.sleep(Duration.millis(Math.max(0, due - now))).pipe(
+        Effect.andThen(Queue.offer(later, { from: "retitle", due })),
+        Effect.forkScoped
+      )
+    })
+
+  /** The tab's agent terminal (else its first one), as herdr-app picks the one to show. */
+  const mainTerminal = (tab: Spaces.Tab): Terminal | undefined => {
+    const known = tab.terminals.map((address) => terminals.get(address)).filter((t) => t !== undefined)
+    return known.find((t) => agentOf(agents, t) !== undefined) ?? known[0]
+  }
+  /** What the tab is called in the chat: a name given in herdr, else its terminal's title, else its place. */
+  const labelOf = (tab: Spaces.Tab): Labels.Label => {
+    const terminal = mainTerminal(tab)
+    return Labels.tabLabel({
+      tabName: tab.named ? tab.name : "",
+      fallback: tab.name,
+      agents,
+      ...(terminal === undefined ? {} : {
+        terminal: {
+          name: terminal.name ?? null,
+          ...(terminal.title === undefined ? {} : { title: terminal.title }),
+          cwd: terminal.cwd,
+          ...(terminal.foreground?.name == null ? {} : { program: terminal.foreground.name })
+        }
+      })
+    })
+  }
   const emojiOfTab = (tab: Spaces.Tab): string | undefined => {
     for (const address of tab.terminals) {
       const terminal = terminals.get(address)
@@ -397,12 +437,24 @@ export const run = Effect.fnUntraced(function*(options: {
         for (const tab of space.tabs) {
           const entry = threads[tab.id]
           const emoji = emojiOfTab(tab) ?? entry?.emoji
+          // A title change waits for the thread's rename window; a name given in herdr goes at once.
+          const wanted = labelOf(tab)
+          const key = `${adapter}\0${tab.id}`
+          const decided = entry === undefined
+            ? { name: wanted.label }
+            : renames.decide(key, wanted.label, wanted.explicit, yield* Clock.currentTimeMillis)
+          if (decided.due !== undefined) yield* retitleAt(decided.due)
+          const label = decided.name
           const result = yield* chat.call(adapter, "thread.ensure", {
             ...(room === undefined ? {} : { room }),
-            name: withRooms ? `${emoji ?? ""}${tab.name}` : `${emoji ?? ""}${roomName(space)} / ${tab.name}`,
-            topic: `${roomName(space)} / ${tab.name} — ${space.folder}`,
+            name: withRooms
+              ? (emoji === undefined ? label : `${emoji} ${label}`)
+              : `${emoji ?? ""}${roomName(space)} / ${label}`,
+            topic: `${roomName(space)} / ${label} — ${space.folder}`,
             ...(entry === undefined ? {} : { thread: ThreadId.make(entry.thread) })
           })
+          // Making a thread is no rename: its first title may follow at once.
+          if (result.created) renames.created(key, label)
           threads[tab.id] = emoji === undefined ? { thread: result.thread } : { thread: result.thread, emoji }
           if (result.thread !== entry?.thread) yield* persist
         }
@@ -539,6 +591,19 @@ export const run = Effect.fnUntraced(function*(options: {
     }).pipe(Effect.catch((error) => Effect.logWarning(`cannot handle a deleted thread: ${error.message}`)))
 
   const syncAll = Effect.suspend(() => Effect.forEach([...adapters.keys()], syncAdapter, { discard: true }))
+
+  /**
+   * A tab's title gave it a new label: sync now if one of its threads may be
+   * renamed, else once the first window ends (no sync per title change).
+   */
+  const retitle = (tabId: string) =>
+    Effect.gen(function*() {
+      const keys = [...adapters.keys()].map((adapter) => `${adapter}\0${tabId}`)
+      if (keys.length === 0) return
+      const due = Math.min(...keys.map((key) => renames.nextAt(key)))
+      if (due <= (yield* Clock.currentTimeMillis)) return yield* syncAll
+      yield* retitleAt(due)
+    })
 
   const tabOf = (address: string) => {
     for (const space of spaces) {
@@ -1196,6 +1261,8 @@ export const run = Effect.fnUntraced(function*(options: {
         )
       )
       if (created?.tab === undefined) return
+      // Named after the tab already (no rename): its first title may rename it at once.
+      renames.created(`${adapter}\0${created.tab}`, tabName.trim())
       // Link the thread before the layout change arrives, so the sync reuses it.
       const s = yield* loadStore
       const state = s.state()
@@ -1379,7 +1446,9 @@ export const run = Effect.fnUntraced(function*(options: {
         ? undefined // a tab Herdr names itself: the sync makes its thread
         : (yield* chat.call(adapter, "thread.ensure", {
           ...(room === undefined ? {} : { room }),
-          name: withRooms ? `${agent?.emoji ?? ""}${tabName}` : `${agent?.emoji ?? ""}${roomName(space)} / ${tabName}`,
+          name: withRooms
+            ? (agent === undefined ? tabName : `${agent.emoji} ${tabName}`)
+            : `${agent?.emoji ?? ""}${roomName(space)} / ${tabName}`,
           topic: `${roomName(space)} / ${tabName} — ${folder}`
         })).thread
       const s = yield* loadStore
@@ -1402,6 +1471,9 @@ export const run = Effect.fnUntraced(function*(options: {
           }
         }
       })
+      if (thread !== undefined && created.tab !== undefined && tabName !== undefined) {
+        renames.created(`${adapter}\0${created.tab}`, tabName.trim())
+      }
       yield* Effect.logInfo(`${adapter}: made space ${params.name} in ${folder}`)
       const result: Result<AdapterToBridge["space.create"]> = {
         ...(room === undefined ? {} : { room }),
@@ -1493,7 +1565,7 @@ export const run = Effect.fnUntraced(function*(options: {
             : `: ${truncate(terminal.status.msg, 60)}`
           return `${emoji} ${stateIcon[state] ?? ""}${stateIcon[state] ? " " : ""}${state}${msg}`
         })
-        lines.push(`  ${tab.name} — ${states.join(", ") || "empty"}`)
+        lines.push(`  ${labelOf(tab).label} — ${states.join(", ") || "empty"}`)
       }
     }
     return lines.length === 0 ? "No herdr spaces." : lines.join("\n")
@@ -2031,14 +2103,21 @@ export const run = Effect.fnUntraced(function*(options: {
           return space !== undefined && roomName(space) !== before ? syncAll : Effect.void
         })
       case "title":
+        return Effect.suspend(() => {
+          const terminal = terminals.get(event.address)
+          if (terminal === undefined) return Effect.void
+          const tab = spaces.flatMap((space) => space.tabs).find((t) => t.terminals.includes(event.address))
+          const before = tab === undefined ? undefined : labelOf(tab).label
+          terminals.set(event.address, { ...terminal, title: event.title })
+          // A spinner frame changes the title, not the label: nothing to do.
+          if (tab === undefined || labelOf(tab).label === before) return Effect.void
+          return retitle(tab.id)
+        })
       case "foreground":
         return Effect.sync(() => {
           const terminal = terminals.get(event.address)
           if (terminal === undefined) return
-          if (event._tag === "title") terminals.set(event.address, { ...terminal, title: event.title })
-          if (event._tag === "foreground") {
-            terminals.set(event.address, { ...terminal, foreground: event.foreground })
-          }
+          terminals.set(event.address, { ...terminal, foreground: event.foreground })
         })
       case "removed":
         return Effect.gen(function*() {
@@ -2123,6 +2202,7 @@ export const run = Effect.fnUntraced(function*(options: {
     | { readonly from: "tick" }
     | { readonly from: "dashboard" }
     | { readonly from: "progress" }
+    | { readonly from: "retitle"; readonly due: number }
     | { readonly from: "question"; readonly address: string }
     | {
       readonly from: "start"
@@ -2163,6 +2243,8 @@ export const run = Effect.fnUntraced(function*(options: {
   ], { concurrency: "unbounded" }).pipe(
     Stream.runForEach((input) => {
       switch (input.from) {
+        case "retitle":
+          return Effect.sync(() => retitles.delete(input.due)).pipe(Effect.andThen(syncAll))
         case "dashboard":
           return updateDashboards
         case "progress":

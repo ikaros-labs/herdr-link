@@ -904,7 +904,8 @@ const run = Effect.gen(function*() {
     Effect.gen(function*() {
       const agent = s.agents[0]
       if (agent === undefined) return { text: "No agents in the config." }
-      const label = `${agent.emoji}${name || "new"}`
+      // As the bridge will name it (`✳️ claude`), so its first sync renames nothing.
+      const label = `${agent.emoji} ${name || agent.name}`
       const own = mode === "tab"
       const thread = own ? yield* createTabTopic(s, room, label) : topics.add(room, label)
       if (!own) topics.address(room, thread)

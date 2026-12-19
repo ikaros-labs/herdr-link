@@ -129,10 +129,15 @@ adapters. Each port is an Effect `Context.Service`; tests use fakes.
 
 - **herdr is the source of truth.** A herdr space → a private room (Discord:
   a category only the owner and the bot see), each tab → a thread named
-  `<agent emoji><tab>`. Names as herdr-app shows them: an unnamed space is
+  `<agent emoji> <label>`. Names as herdr-app shows them: an unnamed space is
   called after where its first terminal is now (the terminal's `where`
-  label, "ram / main"; a `labels` event that changes it resyncs), an unnamed
-  tab by its place (1, 2…). Rooms and threads made by hand are never touched. An
+  label, "ram / main"; a `labels` event that changes it resyncs); a tab's
+  label (`Labels.ts`) is its name given in herdr (tab, else terminal `name`;
+  made-up names like `2`, `✳️2`, `claude`, `new` don't count), else its
+  agent terminal's title (glyphs/spinners stripped; "Claude Code", shells,
+  paths skipped), else its place (1, 2…). A title change renames a thread at
+  most once per 10 min (`Renames`, in memory; trailing rename at the window's
+  end; `HERDR_LINK_RENAME_WINDOW_MS` for tests); a given name goes at once. Rooms and threads made by hand are never touched. An
   adapter without `rooms` gets top-level threads named `<space> / <tab>`, and
   a closed tab's thread is deleted (no archive); so is one of an adapter with
   `archive: false`.

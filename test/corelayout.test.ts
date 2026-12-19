@@ -94,7 +94,7 @@ describe("CoreLayout", () => {
       })
       const spaces = yield* Spaces.decode(fake.doc())
       assert.deepStrictEqual(spaces.map((s) => s.name), ["keep", "zz"])
-      assert.deepStrictEqual(spaces[1]!.tabs, [{ id: created.tab!, name: "claude", terminals: [created.terminal!] }])
+      assert.deepStrictEqual(spaces[1]!.tabs, [{ id: created.tab!, name: "claude", named: true, terminals: [created.terminal!] }])
 
       const second = yield* app.newTab({ space: created.space, name: "", folder: "/home/me/zz", argv: ["claude"] })
       assert.deepStrictEqual((yield* Spaces.decode(fake.doc()))[1]!.tabs.map((t) => t.name), ["claude", "2"])
