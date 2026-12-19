@@ -52,6 +52,17 @@ describe("setup's config", () => {
       assert.strictEqual(config.transcription, undefined)
     }))
 
+  it.effect("machine: none without the flag, the flag written, an existing one kept", () =>
+    Effect.gen(function*() {
+      const { machine: _, ...noMachine } = input
+      const fresh = mergeConfig(undefined, noMachine)
+      assert.notMatch(fresh, /^\s*machine\s*=/m)
+      assert.strictEqual((yield* Config.parse(fresh, "config.toml")).machine, undefined)
+      assert.strictEqual((yield* Config.parse(mergeConfig(undefined, input), "config.toml")).machine, "box")
+      const kept = mergeConfig(`machine = "laptop"\n`, noMachine)
+      assert.strictEqual((yield* Config.parse(kept, "config.toml")).machine, "laptop")
+    }))
+
   it("is idempotent: the same input gives the same text", () => {
     const once = mergeConfig(undefined, { ...input, transcription: true })
     assert.strictEqual(mergeConfig(once, { ...input, transcription: true }), once)

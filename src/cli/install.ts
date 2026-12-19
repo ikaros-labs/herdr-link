@@ -251,7 +251,8 @@ const bins = ["herdr-link", "herdr-link-telegram", "herdr-link-discord"]
 export interface ConfigInput {
   readonly owner: string
   readonly group: string
-  readonly machine: string
+  /** Only with several machines in one group: unset, an existing `machine` is kept. */
+  readonly machine?: string | undefined
   readonly env: ReadonlyArray<string>
   readonly transcription: boolean
 }
@@ -271,12 +272,12 @@ deny = ["esc"]         # esc = No; Claude then asks what to do instead
 
 /**
  * The config with setup's keys set, everything else in `before` kept:
- * `machine`, `layout` (core, unless set), the Telegram section, `[transcription]`
+ * `machine` (when given), `layout` (core, unless set), the Telegram section, `[transcription]`
  * and the Claude agent when missing. The same input gives the same text.
  */
 export const mergeConfig = (before: string | undefined, input: ConfigInput): string => {
   let text = before ?? header
-  text = Config.setKey(text, undefined, "machine", input.machine)
+  if (input.machine !== undefined) text = Config.setKey(text, undefined, "machine", input.machine)
   if (!/^\s*layout\s*=/m.test(text.split(/^\s*\[/m)[0] ?? "")) text = Config.setKey(text, undefined, "layout", "core")
   const section = "adapters.telegram"
   const keys: ReadonlyArray<[string, Config.TomlValue]> = [
@@ -474,7 +475,8 @@ export const setupUsage = `herdr-link setup: install herdr-link for Telegram, no
   --token-stdin             read the bot token from stdin (else TELEGRAM_TOKEN, .env, or a hidden prompt)
   --group <id>              the Telegram group (else found from the bot's updates or the config)
   --owner <id>              your Telegram user id (likewise)
-  --machine <name>          this computer's name in the chat (default: the hostname)
+  --machine <name>          this computer's name in the chat, only for several machines
+                            in one group (default: none, or the one in the config)
   --openai-key-env <NAME>   voice notes transcribed with the key in $NAME (OPENAI_API_KEY is used when set)
   --from <tarball|spec>     what to pin (default: what npx ran, else @ikaros-labs/herdr-link@<this version>)
   --node <path>             the Node 24 the service runs (default: this one)
@@ -573,7 +575,9 @@ const setupSteps = async (report: Reporter, flags: Record<string, string | boole
       if (answer.toLowerCase() === "q") throw new Stop(error.code, error.step, error.message)
     }
   }
-  const machine = string(flags.machine) ?? (parsed?.ok ? parsed.config.machine : undefined) ?? hostname().split(".")[0]!
+  // Only with several machines in one group: the bridge adds it to every topic name.
+  const machine = string(flags.machine) ?? (parsed?.ok ? parsed.config.machine : undefined)
+  const shownAs = machine ?? hostname().split(".")[0]!
 
   // 4. The pinned install
   const ownVersion = pinned && flags.from === undefined
@@ -653,7 +657,7 @@ const setupSteps = async (report: Reporter, flags: Record<string, string | boole
     if (existing !== undefined) writeFileSync(`${configFile}.bak`, existing, { mode: 0o600 })
     writePrivate(configFile, text)
   }
-  change("config", configChanged, `${configFile} (machine "${machine}", layout core, Claude${openai === undefined ? "" : ", voice transcription"})`)
+  change("config", configChanged, `${configFile} (${machine === undefined ? "no machine name" : `machine "${machine}"`}, layout core, Claude${openai === undefined ? "" : ", voice transcription"})`)
 
   // 6. The Claude reply hook
   const hook = join(packageIn("current"), "hooks", "herdr-link-hook.mjs")
@@ -758,12 +762,12 @@ const setupSteps = async (report: Reporter, flags: Record<string, string | boole
   })
 
   // 11. Say so in the group
-  const posted = await Telegram.api(token)("sendMessage", { chat_id: tg.group.id, text: `✅ herdr-link is connected on ${machine}` })
+  const posted = await Telegram.api(token)("sendMessage", { chat_id: tg.group.id, text: `✅ herdr-link is connected on ${shownAs}` })
     .then(() => true, (error: Error) => {
       report.add({ step: "hello", status: "warn", detail: `couldn't post in the group: ${error.message}` })
       return false
     })
-  if (posted) report.add({ step: "hello", status: "ok", detail: `posted "✅ herdr-link is connected on ${machine}" in ${tg.group.title ?? tg.group.id}` })
+  if (posted) report.add({ step: "hello", status: "ok", detail: `posted "✅ herdr-link is connected on ${shownAs}" in ${tg.group.title ?? tg.group.id}` })
   report.say(`\nDone. Your herdr spaces and tabs show up as topics in ${tg.group.title ?? "the group"}.`)
   return report.finish(doctor.ok ? exitCodes.ok : exitCodes.doctor)
 }
