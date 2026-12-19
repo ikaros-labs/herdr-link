@@ -126,7 +126,21 @@ adapters. Each port is an Effect `Context.Service`; tests use fakes.
   adapter without `rooms` gets top-level threads named `<space> / <tab>`, and
   a closed tab's thread is deleted (no archive); so is one of an adapter with
   `archive: false`.
-- **Telegram: a topic per space.** Rooms are forum topics; a tab is a thread
+- **Telegram: a topic per tab (setting `topics = tab`, default) or per space
+  (`space`).** Read at `hello` (`settings.get`); `/settings` changing it makes
+  the adapter confirm its updates and exit, the bridge restarts it, and the
+  sync moves everything: `room.ensure` answers a new room id, the bridge
+  ensures the threads (saving at every changed id), then `room.delete`s the
+  replaced room (store `retired` until done). Tab mode: rooms are `s…` ids
+  in the adapter's memory (no topic; `📦 archive` is one too), a thread is
+  the topic id, named `<space> · <label>` (128 max); `capabilities.archive`
+  true, so a closed tab's topic is closed (`thread.ensure` without a name)
+  and deleted by the sweep; `/tab close` and closing the topic send
+  `thread.deleted` with `archive: true`; an owner-made topic and a General
+  task (or `/tab new` there) ask "Which space?" (`tg:in:` / `tg:nt:`), the
+  picked topic's early messages replayed after `thread.created`. Never
+  deletes General (1) or a non-numeric id.
+- **Telegram, topic per space.** Rooms are forum topics; a tab is a thread
   `<topic>:<key>` inside one (`Topics.ts`): its posts start with `**label** ·`,
   the owner's message goes to the replied-to tab, else the one last replied
   to, else the most recently active (`thread.status`). `/tab new|close`,
@@ -151,7 +165,7 @@ adapters. Each port is an Effect `Context.Service`; tests use fakes.
   per row, two only when both are short (`buttonRows`); an owner-made topic → `space.create` (its
   `room.ensure` takes that topic); closing a space's topic asks first. A stored
   thread that is a bare topic id (per-tab topics) is deleted and replaced on
-  the first sync.
+  the first sync (that is the move from a topic per tab).
 - **Owner → agent:** a message in a tab's thread → `terminal.send` to the tab's
   agent terminal (attachments via `terminal.put` first), then the `ack`
   setting: `message` (default) posts a silent "⏳ on it…" reply that is the
@@ -246,7 +260,7 @@ adapters. Each port is an Effect `Context.Service`; tests use fakes.
   terminal); a prompt with the same folded text within 30 min, or any in that
   terminal within 10 s, is ours (each entry once). Setting `mirror`. Local
   slash commands (`/clear`, `/model`) never fire it; `/init` does.
-- **Settings** (`/settings`): `ack`, `mirror`, `claude_mode`, `claude_model`, `folders`
+- **Settings** (`/settings`): `ack`, `mirror`, `claude_mode`, `claude_model`, `folders`, `topics`
   (`Settings.ts`; `settings.get` / `settings.set`). Claude agents (program or
   template `claude`) get `--permission-mode` / `--model` unless their argv has
   them (or `--dangerously-skip-permissions`); `defaultFolder` and the wizard's

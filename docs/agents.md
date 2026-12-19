@@ -57,8 +57,8 @@ Verified so far (also in `config.example.toml`):
 
 ## Claude Code's permission mode
 
-`/mode` in a tab's thread (Telegram: a space's topic, for the tab your next
-message goes to) reads Claude Code's footer ("⏵⏵ bypass permissions on",
+`/mode` in a tab's thread (Telegram: the tab's topic; with a topic per
+space, for the tab your next message goes to) reads Claude Code's footer ("⏵⏵ bypass permissions on",
 "⏸ manual mode on", "⏵⏵ accept edits on", "⏸ plan mode on") and offers
 **Bypass**, **Accept edits**, **Manual**, **Plan**; `/mode manual` (or
 `bypass`, `edits`, `plan`, `auto`) switches straight away. A switch presses

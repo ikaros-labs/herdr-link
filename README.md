@@ -122,9 +122,12 @@ categories to *All Messages* to get pushes.
 
 ### Telegram
 
-Every herdr tab becomes a topic `✳️space / tab` in a group of yours (Topics
-on, the bot an admin with *Manage topics*); your private chat with the bot is
-the control room. Create the bot with @BotFather, put `TELEGRAM_TOKEN=...` in
+Every herdr tab becomes a topic `space · ✳️tab` in a group of yours (Topics
+on, the bot an admin with *Manage topics*); everything you write in it goes to
+that tab, and a task written in General asks for its space. Prefer one topic
+per space with its tabs inside? `/settings` → *Telegram topics* (`topics =
+"space"`); switching moves the topics over and deletes the old ones. Your
+private chat with the bot is the control room. Create the bot with @BotFather, put `TELEGRAM_TOKEN=...` in
 `~/.config/herdr-link/.env`, write in the group and press *Start* in the
 bot's chat, then `herdr-link telegram` prints the config section to add.
 Step by step: [getting started](docs/getting-started.md#telegram-the-bot-and-the-group).

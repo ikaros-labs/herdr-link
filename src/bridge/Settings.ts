@@ -2,7 +2,8 @@
  * This machine's settings, changed from the chat (`/settings`): how the
  * owner's messages are acknowledged, whether prompts typed at the computer
  * are shown in the chat, the permission mode and model of new
- * Claude tabs, and where new spaces' folders go.
+ * Claude tabs, where new spaces' folders go, and (Telegram) whether a forum
+ * topic stands for a tab or a space.
  *
  * Each value comes from `settings.json` in the state folder when the owner
  * set it there ("set here"), else from the config's `[settings]` ("from
@@ -15,8 +16,8 @@ import { join, sep } from "node:path"
 import type { Settings as ConfigSettings } from "../Config.ts"
 import { stateDir } from "./LocalState.ts"
 
-export type Key = "ack" | "mirror" | "claude_mode" | "claude_model" | "folders"
-export const keys: ReadonlyArray<Key> = ["ack", "mirror", "claude_mode", "claude_model", "folders"]
+export type Key = "ack" | "mirror" | "claude_mode" | "claude_model" | "folders" | "topics"
+export const keys: ReadonlyArray<Key> = ["ack", "mirror", "claude_mode", "claude_model", "folders", "topics"]
 export type Ack = "message" | "reaction" | "none"
 export type Source = "here" | "config" | "default"
 
@@ -114,6 +115,15 @@ export const defs: Readonly<Record<Key, Def>> = {
       const checked = checkFolder(value)
       return "problem" in checked ? checked.problem : undefined
     }
+  },
+  topics: {
+    label: "Telegram topics",
+    fallback: "tab",
+    choices: [
+      { value: "tab", label: "One per tab" },
+      { value: "space", label: "One per space, its tabs inside" }
+    ],
+    check: (value) => (value === "tab" || value === "space" ? undefined : "tab or space")
   }
 }
 

@@ -1,11 +1,20 @@
 /**
  * The Telegram adapter: a separate process speaking the Chat protocol on
- * stdin/stdout. One forum supergroup; every herdr space is a topic of it (a
- * room), and the space's tabs live inside that topic (threads `<topic>:<key>`,
- * see `Topics.ts`): their messages carry the tab's label, and the owner picks
- * a tab by replying to its message (else the one last replied to, else the
- * most recently active one). `/tab new [name]`, `/tab close` and `/tabs` work
- * in a space's topic. `direct` is the bot's private chat with the owner.
+ * stdin/stdout. One forum supergroup, laid out by the `topics` setting (read
+ * at `hello`; a change restarts the adapter, and the bridge's next sync moves
+ * the topics over, see `Topics.ts`):
+ *
+ * - `tab` (default): every herdr tab is a topic of its own, `<space> · <tab>`
+ *   (the thread id is the topic id); a space is a room with no topic. A topic
+ *   the owner makes asks which space, then becomes a new tab there. A closed
+ *   tab's topic is closed and deleted with the archive (`capabilities.archive`).
+ * - `space`: every herdr space is a topic (a room), and the space's tabs live
+ *   inside it (threads `<topic>:<key>`): their messages carry the tab's label,
+ *   and the owner picks a tab by replying to its message (else the one last
+ *   replied to, else the most recently active one).
+ *
+ * `/tab new [name]`, `/tab close` and `/tabs` work in a space's (or tab's)
+ * topic. `direct` is the bot's private chat with the owner.
  *
  * Everything inbound is checked against the owner's user id: whoever can
  * write in these topics can run code on the owner's machine.
@@ -51,7 +60,19 @@ import * as StdioTransport from "../../protocol/StdioTransport.ts"
 import { helpText, menuOf } from "./Help.ts"
 import { chunk } from "../../bridge/Text.ts"
 import { buttonRows, parseCommand, richLabelled, richMarkdown, splitRich, toHtml, withoutBotName } from "./Text.ts"
-import { exitHint, exitPlan, isTab, labelled, ownCommand, topicOf, Topics } from "./Topics.ts"
+import {
+  exitHint,
+  exitPlan,
+  isOwnTopic,
+  isSpaceRoom,
+  isTab,
+  labelled,
+  type Mode,
+  ownCommand,
+  tabTopicName,
+  topicOf,
+  Topics
+} from "./Topics.ts"
 import * as SettingsWizard from "./SettingsWizard.ts"
 import * as Wizard from "./Wizard.ts"
 
@@ -224,6 +245,15 @@ const current = () =>
 /** Space topics and the tabs in them. Topic names as last set or seen, so a sync renames only on a real change. */
 const topics = new Topics()
 
+/** The `topics` setting as read at `hello`: a topic per tab, or per space. */
+let mode: Mode = "tab"
+/** The setting changed: the adapter exits once the updates in hand are confirmed, and the bridge restarts it. */
+let restartWanted = false
+/** Topic per tab: topics the owner made, waiting for "Which space?" with what they wrote meanwhile. */
+const picking = new Map<string, { readonly name: string; readonly messages: Array<TgMessage> }>()
+/** Topic per tab: new tabs asked for in General (`/tab new`, a plain task), waiting for their space. */
+const generalTabs = new Map<string, { readonly name: string; readonly task: string }>()
+
 /** A topic the owner made, while its space is being created: `room.ensure` takes it instead of making one. */
 let claimed: { readonly topic: string; readonly name: string } | undefined
 /** Topics the owner made, collecting their first messages (and voice notes) until their space exists. */
@@ -279,16 +309,33 @@ const said = (place: Place, text: string) => {
   return tab === undefined ? text : labelled(tab.label, text)
 }
 
-/** Renames a topic (only on a real change); false when it is gone. */
+/** Sets a topic's name; false when the topic is gone. */
+const nameTopic = (s: Session, topic: string, name: string) =>
+  telegram("editForumTopic", { chat_id: s.config.group, message_thread_id: Number(topic), name }).pipe(
+    Effect.as(true),
+    Effect.catchIf((error) => /TOPIC_NOT_MODIFIED/i.test(error.message), () => Effect.succeed(true)),
+    Effect.catchIf((error) => error.code === ErrorCode.NotFound, () => Effect.succeed(false))
+  )
+
+/** Renames a space's topic (only on a real change); false when it is gone. */
 const renameTopic = (s: Session, topic: string, name: string) =>
   topics.rooms.get(topic) === name
     ? Effect.succeed(true)
-    : telegram("editForumTopic", { chat_id: s.config.group, message_thread_id: Number(topic), name }).pipe(
-      Effect.as(true),
-      Effect.catchIf((error) => /TOPIC_NOT_MODIFIED/i.test(error.message), () => Effect.succeed(true)),
-      Effect.catchIf((error) => error.code === ErrorCode.NotFound, () => Effect.succeed(false)),
-      Effect.tap((alive) => Effect.sync(() => alive && topics.rooms.set(topic, name)))
-    )
+    : nameTopic(s, topic, name).pipe(Effect.tap((alive) => Effect.sync(() => alive && topics.rooms.set(topic, name))))
+
+/** A tab's message (its own topic, or its thread in a space's topic). */
+const isTabPlace = (place: Place) => place.kind === "thread" && (isTab(place.thread) || topics.tabTopics.has(place.thread))
+
+/** A new topic for a tab (topic per tab). */
+const createTabTopic = (s: Session, room: string, label: string) =>
+  Effect.gen(function*() {
+    const name = tabTopicName(topics.spaces.get(room) ?? "?", label)
+    const created = yield* telegram<{ message_thread_id: number }>("createForumTopic", { chat_id: s.config.group, name })
+    const topic = String(created.message_thread_id)
+    topics.tabTopics.set(topic, { room, label, name })
+    yield* Effect.logInfo(`created topic ${name} (${topic})`)
+    return topic
+  })
 
 /** Buttons for a message: the actions (callbacks), then links (URL buttons, one per row). */
 const keyboard = (actions: ReadonlyArray<Action>, links: ReadonlyArray<Wizard.Link> = []) => {
@@ -440,7 +487,56 @@ const editMessage = (place: Place, message: string, text: string | undefined, ac
     yield* edit(base, text === undefined ? undefined : htmlFit(said(place, text)), actions)
   })
 
-const handlers = (): Peer.Handlers<typeof BridgeToAdapter> => ({
+/**
+ * thread.ensure with a topic per tab: the tab's topic, renamed to
+ * `<space> · <tab>` on a change, or made when it has none (a new tab, a tab
+ * from a space's topic, a topic deleted by hand). Without a name the tab was
+ * closed and its thread moves to the archive: the topic is closed.
+ */
+const ensureTabTopic = (s: Session, room: string | undefined, thread: string | undefined, name: string | undefined) =>
+  Effect.gen(function*() {
+    const known = thread === undefined ? undefined : topics.tabTopics.get(thread)
+    if (thread !== undefined && isOwnTopic(thread)) {
+      if (name === undefined) {
+        // Fails when the topic is gone: the bridge then keeps nothing.
+        yield* telegram("closeForumTopic", { chat_id: s.config.group, message_thread_id: Number(thread) }).pipe(
+          Effect.catchIf((error) => /TOPIC_NOT_MODIFIED/i.test(error.message), () => Effect.void)
+        )
+        if (room !== undefined) {
+          topics.archives.add(room)
+          topics.spaces.delete(room)
+        }
+        topics.tabTopics.set(thread, { ...(known ?? { room: room ?? "", label: "" }), archived: true })
+        yield* Effect.logInfo(`closed topic ${known?.name ?? thread}: its tab is closed`)
+        return { thread: ThreadId.make(thread), created: false }
+      }
+      const space = room === undefined ? undefined : topics.spaces.get(room)
+      const wanted = tabTopicName(space ?? "?", name)
+      const alive = known?.name === wanted || (yield* nameTopic(s, thread, wanted))
+      if (alive) {
+        topics.tabTopics.set(thread, { ...known, room: room ?? known?.room ?? "", label: name, name: wanted })
+        return { thread: ThreadId.make(thread), created: false }
+      }
+      topics.tabTopics.delete(thread)
+      yield* Effect.logInfo(`topic ${thread} is gone; making the tab a new one`)
+    }
+    // A new tab, or one that lived inside its space's topic: that topic goes once every tab has its own.
+    if (room === undefined || name === undefined) {
+      return yield* rpcError(ErrorCode.InvalidParams, "a tab needs its space's room and a name")
+    }
+    return { thread: ThreadId.make(yield* createTabTopic(s, room, name)), created: true }
+  })
+
+/** The `topics` setting, asked of the bridge (an older bridge without settings: the default). */
+const modeOf = (peer: Peer.Peer<typeof AdapterToBridge>) =>
+  peer.request("settings.get", {}).pipe(
+    Effect.map((answer): Mode => (answer.settings.find((one) => one.key === "topics")?.value === "space" ? "space" : "tab")),
+    Effect.catchIf((error) => error._tag === "RpcError" && error.code === ErrorCode.MethodNotFound, () => Effect.succeed<Mode>("tab")),
+    Effect.timeoutOrElse({ duration: "20 seconds", orElse: () => Effect.fail(rpcError(ErrorCode.InternalError, "the bridge did not send its settings")) }),
+    Effect.mapError((error) => (error instanceof Peer.RpcError ? error : rpcError(ErrorCode.InternalError, error.message)))
+  )
+
+const handlers = (peer: Peer.Peer<typeof AdapterToBridge>): Peer.Handlers<typeof BridgeToAdapter> => ({
   hello: ({ config, commands, agents }) =>
     Effect.gen(function*() {
       const decoded = yield* Schema.decodeUnknownEffect(Config)(config).pipe(
@@ -469,14 +565,16 @@ const handlers = (): Peer.Handlers<typeof BridgeToAdapter> => ({
       }
       yield* telegram("deleteWebhook") // long polling needs no webhook
       yield* telegram("setMyCommands", { commands: menuOf(commands) })
+      mode = yield* modeOf(peer)
       session = { config: decoded, me, commands, agents: agents ?? [] }
-      yield* Effect.logInfo(`logged in as @${me.username} on ${group.title ?? decoded.group}`)
+      yield* Effect.logInfo(`logged in as @${me.username} on ${group.title ?? decoded.group}; a topic per ${mode}`)
       return {
         protocol: 1 as const,
         adapter: { name: "telegram", version },
         capabilities: {
           rooms: true,
-          archive: false,
+          // A closed tab's own topic waits in the archive; a tab inside a space's topic has nothing to keep.
+          archive: mode === "tab",
           status: true,
           direct: true,
           threadCreation: true,
@@ -499,7 +597,24 @@ const handlers = (): Peer.Handlers<typeof BridgeToAdapter> => ({
     Effect.gen(function*() {
       const s = yield* current()
       const wanted = name.slice(0, 128)
-      if (room !== undefined && (yield* renameTopic(s, room, wanted))) return { room, created: false }
+      if (mode === "tab") {
+        // A space has no topic: its tabs' topics carry its name. A space's topic from before
+        // gets a new room here, and the bridge deletes that topic once the tabs have their own.
+        // The bridge's archive (`📦 archive`) is a room too, never offered as a space.
+        const archive = wanted.startsWith("📦 archive")
+        if (room !== undefined && isSpaceRoom(room)) {
+          if (archive || topics.archives.has(room)) topics.archives.add(room)
+          else topics.spaces.set(room, wanted)
+          return { room, created: false }
+        }
+        const made = topics.newSpace(wanted)
+        if (archive) {
+          topics.spaces.delete(made)
+          topics.archives.add(made)
+        }
+        return { room: RoomId.make(made), created: true }
+      }
+      if (room !== undefined && !isSpaceRoom(room) && (yield* renameTopic(s, room, wanted))) return { room, created: false }
       if (claimed !== undefined && (wanted === claimed.name || wanted.startsWith(`${claimed.name} · `))) {
         // The owner's own new topic is this space's room.
         const topic = claimed.topic
@@ -517,6 +632,11 @@ const handlers = (): Peer.Handlers<typeof BridgeToAdapter> => ({
   "room.delete": ({ room }) =>
     Effect.gen(function*() {
       const s = yield* current()
+      if (isSpaceRoom(room) || !isOwnTopic(room)) {
+        // A space with no topic (topic per tab): nothing on Telegram. Never General.
+        topics.spaces.delete(room)
+        return {}
+      }
       const name = topics.rooms.get(room) ?? room
       // Forgotten only once deleted: a failure (the network) leaves it known, and the bridge retries.
       yield* telegram("deleteForumTopic", { chat_id: s.config.group, message_thread_id: Number(room) }).pipe(
@@ -532,15 +652,17 @@ const handlers = (): Peer.Handlers<typeof BridgeToAdapter> => ({
   "thread.ensure": ({ room, thread, name }) =>
     Effect.gen(function*() {
       const s = yield* current()
+      if (mode === "tab") return yield* ensureTabTopic(s, room, thread, name)
       if (thread !== undefined && isTab(thread) && (room === undefined || topicOf(thread) === room)) {
         if (name !== undefined) topics.set(thread, name)
         else if (!topics.tabs.has(thread)) topics.set(thread, "?")
         return { thread, created: false }
       }
-      if (thread !== undefined && !isTab(thread)) {
-        // A topic of its own from before topics per space: it gives way to the space's topic.
+      if (thread !== undefined && !isTab(thread) && isOwnTopic(thread)) {
+        // A topic of its own from a topic per tab: it gives way to the space's topic (made already by room.ensure).
         yield* telegram("deleteForumTopic", { chat_id: s.config.group, message_thread_id: Number(thread) }).pipe(Effect.ignore)
-        yield* Effect.logInfo(`deleted old tab topic ${thread}; the tab now lives in its space's topic`)
+        topics.tabTopics.delete(thread)
+        yield* Effect.logInfo(`deleted tab topic ${thread}; the tab now lives in its space's topic`)
       }
       if (room === undefined || name === undefined) {
         return yield* rpcError(ErrorCode.InvalidParams, "a tab needs its space's room and a name")
@@ -555,7 +677,9 @@ const handlers = (): Peer.Handlers<typeof BridgeToAdapter> => ({
         topics.forget(thread)
         return {}
       }
+      if (!isOwnTopic(thread)) return {}
       yield* telegram("deleteForumTopic", { chat_id: s.config.group, message_thread_id: Number(thread) })
+      topics.tabTopics.delete(thread)
       yield* Effect.logInfo(`deleted topic ${thread}`)
       return {}
     }),
@@ -588,7 +712,7 @@ const handlers = (): Peer.Handlers<typeof BridgeToAdapter> => ({
         first = yield* sendText({ ...base, ...markup }, " ")
       } else if (text !== "") {
         // A tab's text (the agent's reply, its progress) is rich; the DM stays plain.
-        const sent = place.kind === "thread" && isTab(place.thread) ? yield* sendRich(place, base, all.length === 0 ? markup : {}, text, plain) : yield* plain()
+        const sent = isTabPlace(place) ? yield* sendRich(place, base, all.length === 0 ? markup : {}, text, plain) : yield* plain()
         spoke.push(...sent)
         first = sent[0]
       }
@@ -767,47 +891,105 @@ const run = Effect.gen(function*() {
       }
     }).pipe(Effect.catchCause((cause) => Effect.logError(cause)))
 
-  /** A new agent tab in a space's topic; what to tell the owner. */
-  const openTab = (s: Session, topic: string, name: string, task: string) =>
+  const topicLink = (s: Session, topic: string) => `https://t.me/c/${s.config.group.replace(/^-100/, "")}/${topic}`
+
+  /**
+   * A new agent tab in a space (`room`: its topic, or its room with a topic
+   * per tab, where the tab gets its own topic at once); what to tell the
+   * owner, and the new tab's topic when it has one.
+   */
+  const openTab = (s: Session, room: string, name: string, task: string) =>
     Effect.gen(function*() {
       const agent = s.agents[0]
-      if (agent === undefined) return "No agents in the config."
-      const thread = topics.add(topic, `${agent.emoji}${name || "new"}`)
-      topics.address(topic, thread)
+      if (agent === undefined) return { text: "No agents in the config." }
+      const label = `${agent.emoji}${name || "new"}`
+      const own = mode === "tab"
+      const thread = own ? yield* createTabTopic(s, room, label) : topics.add(room, label)
+      if (!own) topics.address(room, thread)
       yield* peer.notify("thread.created", {
-        room: RoomId.make(topic),
+        room: RoomId.make(room),
         thread: ThreadId.make(thread),
         name,
         agent: agent.name,
         ...(task === "" ? {} : { task })
       })
-      return `${agent.emoji} ${agent.name} is starting in a new tab${name === "" ? "" : ` **${name}**`}; your next message here goes to it.`
+      return own
+        ? { text: `${agent.emoji} ${agent.name} is starting in a new topic **${topics.tabTopics.get(thread)?.name ?? label}**.`, topic: thread }
+        : { text: `${agent.emoji} ${agent.name} is starting in a new tab${name === "" ? "" : ` **${name}**`}; your next message here goes to it.` }
     })
 
-  /** Closes a tab (its agent ends). */
+  /** Closes a tab (its agent ends). Its own topic stays, closed and archived by the bridge's next sync. */
   const closeTab = (thread: string) =>
     Effect.gen(function*() {
+      if (topics.tabTopics.has(thread)) return yield* peer.notify("thread.deleted", { thread: ThreadId.make(thread), archive: true })
       topics.forget(thread)
       yield* peer.notify("thread.deleted", { thread: ThreadId.make(thread) })
     })
 
+  /** The space a topic belongs to: the space's own topic, or (topic per tab) the room of the tab's topic. */
+  const spaceOf = (topic: string) => (mode === "tab" ? topics.tabTopic(topic)?.room : topics.rooms.has(topic) ? topic : undefined)
+
+  /** "Which space?" buttons, one per space (topic per tab), under `tg:<verb>:<key>:<room>`. */
+  const spaceChoices = (verb: string, key: string): Array<Action> =>
+    [...topics.spaces].slice(0, maxActions).map(([room, name]) => ({ id: ActionId.make(`${ownAction}${verb}:${key}:${room}`), label: name }))
+
+  /** Topic per tab: the owner made a topic; it becomes a tab of the space they pick. */
+  const topicMade = (s: Session, topic: string, name: string) =>
+    Effect.gen(function*() {
+      if (topics.tabTopics.has(topic) || picking.has(topic)) return
+      const base = { chat_id: s.config.group, message_thread_id: Number(topic) }
+      if (topics.spaces.size === 0) return yield* sendText(base, "No spaces yet: send /space in General to make one.").pipe(Effect.asVoid)
+      picking.set(topic, { name, messages: [] })
+      yield* sendText({ ...base, reply_markup: keyboard(spaceChoices("in", topic)) }, "Which space? This topic becomes a new tab there.")
+    })
+
+  /** Topic per tab: a new tab asked for in General: its space first. */
+  const askSpaceInGeneral = (s: Session, message: TgMessage, name: string, task: string) =>
+    Effect.gen(function*() {
+      const reply = { chat_id: s.config.group, reply_parameters: { message_id: message.message_id, allow_sending_without_reply: true } }
+      if (topics.spaces.size === 0) return yield* sendText(reply, "No spaces yet: /space makes one.").pipe(Effect.asVoid)
+      const key = (nextWizard++).toString(36)
+      generalTabs.set(key, { name, task })
+      if (generalTabs.size > 50) generalTabs.delete(generalTabs.keys().next().value!)
+      yield* sendText({ ...reply, reply_markup: keyboard(spaceChoices("nt", key)) }, "Which space? A new tab there gets this as its task.")
+    })
+
   // Wizards
 
-  const wizardContext = (s: Session, root?: string): Wizard.Context => ({
-    home: homedir(),
-    ...(root === undefined ? {} : { root }),
-    now: Date.now(),
-    spaces: [...topics.rooms].map(([topic, name]) => ({
-      topic,
-      name,
-      tabs: topics.in(topic).map(([thread, tab]) => ({ thread, label: tab.label, ...(tab.state === undefined ? {} : { state: tab.state }) }))
-    })),
-    link: (topic) => `https://t.me/c/${s.config.group.replace(/^-100/, "")}/${topic}`,
-    current: (topic) => topics.route(topic)
-  })
+  /**
+   * What the wizards see. With a topic per tab, a space's "topic" is its room
+   * (its link opens its first tab's topic), and the current tab is the topic
+   * the wizard was opened in (`from`).
+   */
+  const wizardContext = (s: Session, root?: string, from?: string): Wizard.Context => {
+    const shared = { home: homedir(), ...(root === undefined ? {} : { root }), now: Date.now() }
+    const tabOf = (thread: string, tab: { readonly label: string; readonly state?: string }) => ({
+      thread,
+      label: tab.label,
+      ...(tab.state === undefined ? {} : { state: tab.state })
+    })
+    if (mode === "tab") {
+      return {
+        ...shared,
+        spaces: [...topics.spaces].map(([room, name]) => ({ topic: room, name, tabs: topics.tabsIn(room).map(([thread, tab]) => tabOf(thread, tab)) })),
+        link: (id) => {
+          const topic = isSpaceRoom(id) ? topics.tabsIn(id)[0]?.[0] : id
+          return topic === undefined ? undefined : topicLink(s, topic)
+        },
+        current: (room) => (from !== undefined && topics.tabTopic(from)?.room === room ? from : topics.tabsIn(room)[0]?.[0])
+      }
+    }
+    return {
+      ...shared,
+      spaces: [...topics.rooms].map(([topic, name]) => ({ topic, name, tabs: topics.in(topic).map(([thread, tab]) => tabOf(thread, tab)) })),
+      link: (topic) => topicLink(s, topic),
+      current: (topic) => topics.route(topic)
+    }
+  }
+  const fromOf = (open: OpenWizard) => (open.base.message_thread_id === undefined ? undefined : String(open.base.message_thread_id))
 
   const showWizard = (s: Session, open: OpenWizard) => {
-    const shown = Wizard.view(open.wizard, wizardContext(s, open.root))
+    const shown = Wizard.view(open.wizard, wizardContext(s, open.root, fromOf(open)))
     return edit({ chat_id: open.base.chat_id, message_id: open.message }, shown.text, shown.actions, shown.links)
   }
 
@@ -838,10 +1020,13 @@ const run = Effect.gen(function*() {
         ...(message.is_topic_message === true && message.message_thread_id !== undefined ? { message_thread_id: message.message_thread_id } : {})
       }
       const root = yield* foldersRoot
-      const shown = Wizard.view(wizard, wizardContext(s, root))
+      const shown = Wizard.view(wizard, wizardContext(s, root, base.message_thread_id === undefined ? undefined : String(base.message_thread_id)))
       const sent = yield* sendText({ ...base, reply_markup: keyboard(shown.actions, shown.links) }, shown.text)
       wizards.set(key, { wizard, base, message: sent.message_id, ...(root === undefined ? {} : { root }) })
     })
+
+  /** Where a new space is: its topic, or (topic per tab) its first tab's. */
+  const createdTopic = (made: { readonly room?: string; readonly thread?: string }) => (mode === "tab" ? made.thread : made.room)
 
   /** Applies a wizard's step: shows it, then carries out its effect. */
   const advance = (s: Session, key: string, open: OpenWizard, outcome: ReturnType<typeof Wizard.press>) =>
@@ -879,7 +1064,7 @@ const run = Effect.gen(function*() {
           const folder = Wizard.shown(effect.folder, homedir())
           open.wizard = {
             ...open.wizard,
-            step: { kind: "created", name: effect.name, folder, ...(made.success.room === undefined ? {} : { topic: made.success.room }) }
+            step: { kind: "created", name: effect.name, folder, ...(createdTopic(made.success) === undefined ? {} : { topic: createdTopic(made.success)! }) }
           }
           yield* Effect.logInfo(`wizard made space ${effect.name}`)
         }
@@ -887,7 +1072,8 @@ const run = Effect.gen(function*() {
       } else if (effect?.kind === "closeSpace") {
         yield* closeSpace(s, effect.topic)
       } else if (effect?.kind === "newTab") {
-        open.wizard = { ...open.wizard, step: { kind: "said", text: yield* openTab(s, effect.topic, "", ""), topic: effect.topic } }
+        const opened = yield* openTab(s, effect.topic, "", "")
+        open.wizard = { ...open.wizard, step: { kind: "said", text: opened.text, topic: opened.topic ?? effect.topic } }
         yield* showWizard(s, open)
       } else if (effect?.kind === "closeTab") {
         yield* closeTab(effect.thread)
@@ -905,7 +1091,7 @@ const run = Effect.gen(function*() {
         // A wizard that is over (expired, replaced, or before a restart): its buttons go.
         return yield* edit({ chat_id: message.chat.id, message_id: message.message_id }, "⌛ This expired; send /space again.", [])
       }
-      yield* advance(s, key, open, Wizard.press(open.wizard, action, wizardContext(s, open.root)))
+      yield* advance(s, key, open, Wizard.press(open.wizard, action, wizardContext(s, open.root, fromOf(open))))
     })
 
   /** The owner's message, when a wizard in its chat waits for a typed answer: true if it took it. */
@@ -923,7 +1109,7 @@ const run = Effect.gen(function*() {
         yield* forgetWizard(key, open)
         return false
       }
-      yield* advance(s, key, open, Wizard.typed(open.wizard, text, wizardContext(s, open.root)))
+      yield* advance(s, key, open, Wizard.typed(open.wizard, text, wizardContext(s, open.root, fromOf(open))))
       yield* telegram("deleteMessage", { chat_id: message.chat.id, message_id: message.message_id }).pipe(Effect.ignore)
       return true
     })
@@ -976,6 +1162,15 @@ const run = Effect.gen(function*() {
           Effect.catch((error) => Effect.succeed({ problem: error.message }))
         )
         open.state = SettingsWizard.applied(open.state, effect.key, answer)
+        const topicsNow = "settings" in answer ? answer.settings.find((one) => one.key === "topics")?.value : undefined
+        if (effect.key === "topics" && topicsNow !== undefined && topicsNow !== mode) {
+          // The topics are laid out again by a fresh start: the bridge restarts the adapter and syncs.
+          restartWanted = true
+          yield* Effect.logInfo(`topics: one per ${topicsNow} from now on; restarting to move the topics`)
+          yield* sendText({ chat_id: open.base.chat_id }, topicsNow === "tab"
+            ? "Moving to a topic per tab: each tab gets its own topic, then the spaces' topics are deleted."
+            : "Moving to a topic per space: each space gets a topic with its tabs inside, then the tabs' topics are deleted.").pipe(Effect.ignore)
+        }
       }
       yield* showSettings(open)
       if (effect?.kind === "ask") {
@@ -1018,34 +1213,45 @@ const run = Effect.gen(function*() {
       s,
       topic,
       to,
-      "Here, `/mode` shows and switches this tab's Claude mode. This machine's settings (acknowledgement, mode and model of new Claude tabs, folders) are in the private chat:",
+      "Here, `/mode` shows and switches this tab's Claude mode. This machine's settings (acknowledgement, mode and model of new Claude tabs, folders, topics) are in the private chat:",
       [],
       s.me.username === undefined ? [] : [{ label: "⚙️ Open settings", url: `https://t.me/${s.me.username}?start=settings` }]
     )
 
-  /** `/tab new [name] [task]`, `/tab close`, `/tabs` in a space's topic; `/tab` alone opens the wizard. */
+  /**
+   * `/tab new [name] [task]`, `/tab close`, `/tabs` in a space's topic (or,
+   * with a topic per tab, a tab's topic: a new tab is a sibling in the same
+   * space, with its own topic); `/tab` alone opens the wizard.
+   */
   const tabCommand = (s: Session, topic: string, message: TgMessage, command: string, sub: string, rest: string) =>
     Effect.gen(function*() {
-      const reply = (text: string, actions?: ReadonlyArray<Action>) => replyIn(s, topic, message.message_id, text, actions)
-      if (!topics.rooms.has(topic)) return yield* reply("Use /tab in a space's topic.")
-      const current = topics.route(topic)
-      if (command === "tab" && sub === "") return yield* startWizard(s, message, { tabs: topic })
+      const reply = (text: string, actions?: ReadonlyArray<Action>, links?: ReadonlyArray<Wizard.Link>) =>
+        replyIn(s, topic, message.message_id, text, actions, links)
+      const room = spaceOf(topic)
+      if (room === undefined) return yield* reply(mode === "tab" ? "Use /tab in a tab's topic." : "Use /tab in a space's topic.")
+      const current = mode === "tab" ? topic : topics.route(topic)
+      if (command === "tab" && sub === "") return yield* startWizard(s, message, { tabs: room })
       if (command === "tabs" || sub === "list") {
+        const state = (tab: { readonly state?: string }) => `${stateIcon[tab.state ?? ""] ?? ""} ${tab.state ?? "starting"}`.trim()
+        if (mode === "tab") {
+          // Each tab's name opens its topic.
+          const lines = topics.tabsIn(room).map(([id, tab]) => `${id === current ? "→ " : "• "}[${tab.label}](${topicLink(s, id)}) — ${state(tab)}`)
+          return yield* reply([`**${topics.spaces.get(room)}**`, ...lines].join("\n"))
+        }
         const tabs = topics.in(topic)
         if (tabs.length === 0) return yield* reply("No tabs here. /tab new opens one.")
-        const lines = tabs.map(([id, tab]) =>
-          `${id === current ? "→ " : "• "}**${tab.label}** — ${stateIcon[tab.state ?? ""] ?? ""} ${tab.state ?? "starting"}`.replace("—  ", "— ")
-        )
+        const lines = tabs.map(([id, tab]) => `${id === current ? "→ " : "• "}**${tab.label}** — ${state(tab)}`)
         return yield* reply([`**${topics.rooms.get(topic)}**`, ...lines, "", "Reply to a tab's message to talk to it; → gets the rest."].join("\n"))
       }
       if (sub === "new") {
         const [name = "", ...task] = rest.trim().split(/\s+/)
-        return yield* reply(yield* openTab(s, topic, name, task.join(" ")))
+        const opened = yield* openTab(s, room, name, task.join(" "))
+        return yield* reply(opened.text, [], opened.topic === undefined ? [] : [{ label: "💬 Open", url: topicLink(s, opened.topic) }])
       }
       if (sub === "close") {
-        const tab = current === undefined ? undefined : topics.tabs.get(current)
-        if (current === undefined || tab === undefined) return yield* reply("No tab here to close.")
-        return yield* reply(`Close **${tab.label}**? Its agent ends.`, [
+        const label = current === undefined ? undefined : mode === "tab" ? topics.tabTopic(current)?.label : topics.tabs.get(current)?.label
+        if (current === undefined || label === undefined) return yield* reply("No tab here to close.")
+        return yield* reply(`Close **${label}**? Its agent ends.`, [
           { id: ActionId.make(`${ownAction}closetab:${current}`), label: "Close it", style: "danger" },
           { id: ActionId.make(`${ownAction}keep`), label: "Keep it" }
         ])
@@ -1053,9 +1259,23 @@ const run = Effect.gen(function*() {
       return yield* reply("/tab new [name] [task] · /tab close · /tabs")
     })
 
-  /** Closing a space's topic closes the space, once confirmed (Keep reopens the topic). */
+  /**
+   * Closing a space's topic closes the space, once confirmed (Keep reopens the
+   * topic); closing a tab's own topic, that tab.
+   */
   const topicClosed = (s: Session, topic: string) =>
     Effect.gen(function*() {
+      const tab = mode === "tab" ? topics.tabTopic(topic) : undefined
+      if (tab !== undefined) {
+        return yield* sendText({
+          chat_id: s.config.group,
+          message_thread_id: Number(topic),
+          reply_markup: keyboard([
+            { id: ActionId.make(`${ownAction}closetab:${topic}`), label: "Close the tab", style: "danger" },
+            { id: ActionId.make(`${ownAction}keepspace:${topic}`), label: "Keep it" }
+          ])
+        }, `Close the tab **${tab.label}**? Its agent ends.`).pipe(Effect.asVoid)
+      }
       const name = topics.rooms.get(topic)
       if (name === undefined) return // not a space's topic
       const tabs = topics.in(topic).length
@@ -1075,26 +1295,26 @@ const run = Effect.gen(function*() {
    * topic here first would race a sync already queued, which would make the
    * topic again.
    */
-  const closeSpace = (_s: Session, topic: string) =>
+  const closeSpace = (_s: Session, room: string) =>
     Effect.gen(function*() {
-      yield* Effect.logInfo(`closing the space of topic ${topics.rooms.get(topic)} (${topic})`)
-      yield* peer.notify("room.deleted", { room: RoomId.make(topic) })
+      yield* Effect.logInfo(`closing the space ${topics.rooms.get(room) ?? topics.spaces.get(room)} (${room})`)
+      yield* peer.notify("room.deleted", { room: RoomId.make(room) })
     })
 
   /** `/exit` in a space's topic: closes the space; with several tabs, after a confirm that lists them. */
   const exitCommand = (s: Session, topic: string | undefined, reply: (text: string, actions?: ReadonlyArray<Action>) => Effect.Effect<void, Peer.RpcError>) =>
     Effect.gen(function*() {
-      const plan = exitPlan(topics, topic)
+      const plan = exitPlan(topics, topic, mode)
       switch (plan._tag) {
         case "hint":
-          return yield* reply(exitHint)
+          return yield* reply(exitHint(mode))
         case "close":
-          return yield* closeSpace(s, topic!)
+          return yield* closeSpace(s, plan.room)
         case "confirm":
           return yield* reply(
             [`Close the space **${plan.name}** and end its ${plan.labels.length} tabs?`, ...plan.labels.map((label) => `• ${label}`)].join("\n"),
             [
-              { id: ActionId.make(`${ownAction}closespace:${topic}`), label: "Close the space", style: "danger" },
+              { id: ActionId.make(`${ownAction}closespace:${plan.room}`), label: "Close the space", style: "danger" },
               { id: ActionId.make(`${ownAction}keep`), label: "Keep it" }
             ]
           )
@@ -1104,26 +1324,54 @@ const run = Effect.gen(function*() {
   /** The adapter's own buttons. */
   const ownPressed = (s: Session, message: TgMessage, action: string) =>
     Effect.gen(function*() {
-      const done = (text: string) => edit({ chat_id: s.config.group, message_id: message.message_id }, text, [])
+      const done = (text: string, links?: ReadonlyArray<Wizard.Link>) => edit({ chat_id: s.config.group, message_id: message.message_id }, text, [], links)
       const [, verb = "", arg = ""] = /^tg:(\w+):?(.*)$/.exec(action) ?? []
       switch (verb) {
         case "closetab": {
-          const tab = topics.tabs.get(arg)
+          const tab = topics.tabTopic(arg) ?? topics.tabs.get(arg)
           if (tab === undefined) return yield* done("That tab is gone already.")
           yield* closeTab(arg)
-          return yield* done(`Closed **${tab.label}**.`)
+          return yield* done(topics.tabTopics.has(arg) ? `Closed **${tab.label}**; this topic is kept closed for a week.` : `Closed **${tab.label}**.`)
         }
         case "keep":
           return yield* done("Kept.")
         case "closespace": {
-          if (!topics.rooms.has(arg)) return yield* done("That space is gone already.")
+          if (!topics.rooms.has(arg) && !topics.spaces.has(arg)) return yield* done("That space is gone already.")
           return yield* closeSpace(s, arg)
+        }
+        case "in": {
+          // A topic the owner made becomes a tab of the space picked; what they wrote meanwhile follows.
+          const [, topic = "", room = ""] = /^(\d+):(.+)$/.exec(arg) ?? []
+          const waiting = picking.get(topic)
+          const space = topics.spaces.get(room)
+          const agent = s.agents[0]
+          if (waiting === undefined || space === undefined || agent === undefined) return yield* done("⌛ This expired.")
+          picking.delete(topic)
+          const name = waiting.name
+          const label = `${agent.emoji}${name}`
+          topics.tabTopics.set(topic, { room, label })
+          yield* done(`Which space? → **${space}**`)
+          yield* peer.notify("thread.created", { room: RoomId.make(room), thread: ThreadId.make(topic), name, agent: agent.name })
+          yield* Effect.logInfo(`topic ${topic} is a new tab in ${space}`)
+          for (const early of waiting.messages) yield* onMessage(s, early)
+          return
+        }
+        case "nt": {
+          // A tab asked for in General, its space picked.
+          const [, key = "", room = ""] = /^(\w+):(.+)$/.exec(arg) ?? []
+          const wanted = generalTabs.get(key)
+          if (wanted === undefined || !topics.spaces.has(room)) return yield* done("⌛ This expired.")
+          generalTabs.delete(key)
+          const opened = yield* openTab(s, room, wanted.name, wanted.task)
+          return yield* done(opened.text, opened.topic === undefined ? [] : [{ label: "💬 Open", url: topicLink(s, opened.topic) }])
         }
         case "keepspace":
           yield* telegram("reopenForumTopic", { chat_id: s.config.group, message_thread_id: Number(arg) }).pipe(Effect.ignore)
           return yield* done("Kept open.")
       }
     })
+
+  const tabHint = () => (mode === "tab" ? "Use /tab inside a tab's topic (here: /tab new [name] [task])." : "Use /tab inside a space's topic.")
 
   /**
    * A command in the group's General topic (no space there): `/space new`,
@@ -1137,8 +1385,12 @@ const run = Effect.gen(function*() {
           Effect.asVoid
         )
       if (own?.name === "settings") return yield* startSettings(message)
+      if (mode === "tab" && own?.name === "tab" && own.sub === "new") {
+        const [name = "", ...task] = own.rest.trim().split(/\s+/)
+        return yield* askSpaceInGeneral(s, message, name, task.join(" "))
+      }
       if (own !== undefined) {
-        return yield* reply(own.name === "help" ? helpText(s.commands, "elsewhere") : own.name === "exit" ? exitHint : "Use /tab inside a space's topic.")
+        return yield* reply(own.name === "help" ? helpText(s.commands, "elsewhere", mode) : own.name === "exit" ? exitHint(mode) : tabHint())
       }
       if (isWizardCommand(text, s)) return yield* startWizard(s, message)
       const parsed = parseCommand(text, s.commands, s.me.username ?? "")
@@ -1160,9 +1412,14 @@ const run = Effect.gen(function*() {
       const inGroup = String(message.chat.id) === s.config.group
       const topicId = message.message_thread_id === undefined ? undefined : String(message.message_thread_id)
       if (inGroup && topicId !== undefined) {
-        if (message.forum_topic_created !== undefined) return yield* topicCreated(s, topicId, message.forum_topic_created.name)
+        if (message.forum_topic_created !== undefined) {
+          return yield* mode === "tab" ? topicMade(s, topicId, message.forum_topic_created.name) : topicCreated(s, topicId, message.forum_topic_created.name)
+        }
         if (message.forum_topic_edited !== undefined) {
-          topics.rooms.delete(topicId) // the next sync puts herdr's name back
+          // The next sync puts herdr's name back.
+          topics.rooms.delete(topicId)
+          const tab = topics.tabTopics.get(topicId)
+          if (tab !== undefined) delete tab.name
           return
         }
         if (message.forum_topic_closed !== undefined) return yield* topicClosed(s, topicId)
@@ -1184,6 +1441,10 @@ const run = Effect.gen(function*() {
         }
       }
       if (inGroup && isCommand && message.is_topic_message !== true) return yield* generalCommand(s, message, text, own)
+      // Topic per tab: a task written in General asks for its space, then opens a tab with its own topic.
+      if (mode === "tab" && inGroup && message.is_topic_message !== true && !isCommand && text.trim() !== "") {
+        return yield* askSpaceInGeneral(s, message, "", text)
+      }
       const where = whereOf(s, message)
       if (where === undefined) return
       // 👀 only when the `ack` setting asks for reactions (its other modes start from the agent's turn).
@@ -1199,6 +1460,12 @@ const run = Effect.gen(function*() {
           Effect.ignore
         )
 
+      const waiting = where.kind === "topic" ? picking.get(where.topic) : undefined
+      if (waiting !== undefined && !isCommand) {
+        // Its space is being picked: the tab gets it once it exists.
+        waiting.messages.push(message)
+        return yield* seen()
+      }
       const early = where.kind === "topic" ? newTopics.get(where.topic) : undefined
       if (early !== undefined && !isCommand) {
         // The topic's space is not made yet: this becomes its agent's first task.
@@ -1217,11 +1484,11 @@ const run = Effect.gen(function*() {
         // Never forwarded to an agent.
         if (own.name === "settings") return where.kind === "direct" ? yield* startSettings(message) : yield* settingsHint(s, where.topic, message.message_id)
         if (where.kind === "direct") {
-          const hint = own.name === "help" ? helpText(s.commands, "elsewhere") : own.name === "exit" ? exitHint : "Use /tab inside a space's topic."
+          const hint = own.name === "help" ? helpText(s.commands, "elsewhere", mode) : own.name === "exit" ? exitHint(mode) : tabHint()
           return yield* sendText({ chat_id: s.config.owner, reply_parameters: { message_id: message.message_id, allow_sending_without_reply: true } }, hint).pipe(Effect.asVoid)
         }
         if (own.name === "help") {
-          return yield* replyIn(s, where.topic, message.message_id, helpText(s.commands, topics.rooms.has(where.topic) ? "topic" : "elsewhere"))
+          return yield* replyIn(s, where.topic, message.message_id, helpText(s.commands, spaceOf(where.topic) === undefined ? "elsewhere" : "topic", mode))
         }
         if (own.name === "exit") {
           return yield* exitCommand(s, where.topic, (answer, actions) => replyIn(s, where.topic, message.message_id, answer, actions))
@@ -1236,7 +1503,13 @@ const run = Effect.gen(function*() {
         : MessageId.make(String(replied.message_id))
       let place: Place
       if (where.kind === "direct") place = { kind: "direct" }
-      else if (topics.rooms.has(where.topic)) {
+      else if (mode === "tab") {
+        // The topic is the tab.
+        if (topics.tabTopics.get(where.topic)?.archived === true && !isCommand) {
+          return yield* replyIn(s, where.topic, message.message_id, "This tab is closed. /tab new opens another one in its space.")
+        }
+        place = { kind: "thread", thread: ThreadId.make(where.topic) }
+      } else if (topics.rooms.has(where.topic)) {
         const tab = topics.route(where.topic, replyTo)
         if (tab === undefined && !isCommand) {
           return yield* replyIn(s, where.topic, message.message_id, "No tab in this space yet: /tab new opens one.")
@@ -1247,7 +1520,8 @@ const run = Effect.gen(function*() {
       if (isCommand) {
         if (isWizardCommand(text, s)) {
           // In a space's topic, the menu offers to close this space first.
-          return yield* startWizard(s, message, where.kind === "topic" && topics.rooms.has(where.topic) ? { here: where.topic } : {})
+          const here = where.kind === "topic" ? spaceOf(where.topic) : undefined
+          return yield* startWizard(s, message, here === undefined ? {} : { here })
         }
         const parsed = parseCommand(text, s.commands, s.me.username ?? "")
         const reply = (answer: string) =>
@@ -1268,7 +1542,7 @@ const run = Effect.gen(function*() {
         // The "⚙️ Open settings" link from a topic arrives as `/start settings`.
         if (place.kind === "direct" && /^\/start\s+settings\b/i.test(text)) return yield* startSettings(message)
         // /start (and any other word) in the private chat: what you can do here.
-        if (place.kind === "direct") return yield* reply(helpText(s.commands, "elsewhere")).pipe(Effect.asVoid)
+        if (place.kind === "direct") return yield* reply(helpText(s.commands, "elsewhere", mode)).pipe(Effect.asVoid)
       }
 
       const files = yield* attachments(message)
@@ -1293,9 +1567,10 @@ const run = Effect.gen(function*() {
       const inOurChats = String(message.chat.id) === s.config.group || String(message.chat.id) === s.config.owner
       if (data.startsWith("w:") && inOurChats) return yield* wizardPressed(s, message, data)
       if (data.startsWith("c:") && inOurChats) return yield* settingsPressed(message, data)
+      // The adapter's own buttons live in the group (General included).
+      if (data.startsWith(ownAction) && String(message.chat.id) === s.config.group) return yield* ownPressed(s, message, data)
       const where = whereOf(s, message)
       if (where === undefined) return
-      if (data.startsWith(ownAction) && where.kind === "topic") return yield* ownPressed(s, message, data)
       // A button on a tab's message belongs to that tab.
       const speaker = topics.speaker(String(message.message_id))
       const place: Place = where.kind === "direct"
@@ -1338,6 +1613,12 @@ const run = Effect.gen(function*() {
           : Effect.void
         yield* handled.pipe(Effect.catchCause((cause) => Effect.logError(cause)))
       }
+      if (restartWanted) {
+        // Confirms the updates handled (the next process must not see them again), then exits for a restart.
+        yield* Effect.tryPromise(() => api("getUpdates", { offset, timeout: 0, limit: 1 })).pipe(Effect.ignore)
+        yield* Effect.logInfo("restarting for the new topics setting")
+        yield* Effect.sync(() => process.exit(0))
+      }
     }
   })
   yield* Effect.forkScoped(poll.pipe(Effect.retry(Schedule.spaced("5 seconds"))))
@@ -1347,6 +1628,18 @@ const run = Effect.gen(function*() {
   const checkTopics = Effect.gen(function*() {
     const s = session
     if (s === undefined) return
+    // Tabs' own topics (an archived one too: its deletion just ends its wait).
+    for (const [topic, tab] of [...topics.tabTopics]) {
+      if (tab.name === undefined) continue
+      const gone = yield* telegram("editForumTopic", { chat_id: s.config.group, message_thread_id: Number(topic), name: tab.name }).pipe(
+        Effect.as(false),
+        Effect.catch((error) => Effect.succeed(topicGone.test(error.message)))
+      )
+      if (!gone || topics.tabTopics.get(topic) !== tab) continue
+      topics.tabTopics.delete(topic)
+      yield* Effect.logInfo(`topic ${tab.name} (${topic}) was deleted${tab.archived === true ? "" : "; closing its tab"}`)
+      yield* peer.notify("thread.deleted", { thread: ThreadId.make(topic) })
+    }
     for (const [topic, name] of [...topics.rooms]) {
       const gone = yield* telegram("editForumTopic", { chat_id: s.config.group, message_thread_id: Number(topic), name }).pipe(
         Effect.as(false),

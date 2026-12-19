@@ -76,6 +76,8 @@ const setupWith = (
     /** `message.delete` answers MethodNotFound (an adapter that cannot delete). */
     readonly noDelete?: boolean
     readonly transcriber?: Transcriber
+    /** The adapter's own answer to a call (else the default one); an Error fails the call. */
+    readonly answer?: (method: string, params: any) => unknown
   } = {}
 ) => Effect.gen(function*() {
   let roomDeleteFailures = extra.roomDeleteFailures ?? 0
@@ -130,7 +132,11 @@ const setupWith = (
             ? Effect.fail(new RpcError({ code: -32601, message: "no such method" }))
             : Effect.void
         ),
-        Effect.as(
+        Effect.andThen(() => {
+          const own = extra.answer?.(method, params)
+          return own instanceof Error ? Effect.fail(new RpcError({ code: -32603, message: own.message })) : Effect.succeed(own)
+        }),
+        Effect.map((own) => own !== undefined ? own :
         method === "room.ensure"
           ? { room: params.room ?? RoomId.make(`room-${params.name}`), created: params.room === undefined }
           : method === "thread.ensure"
@@ -149,7 +155,7 @@ const setupWith = (
     core,
     agents,
     hooks: Stream.fromQueue(hooks),
-    ...(({ roomDeleteFailures: _, screen: _s, onKeys: _k, noDelete: _n, settings: _st, ...rest }) => rest)(extra),
+    ...(({ roomDeleteFailures: _, screen: _s, onKeys: _k, noDelete: _n, settings: _st, answer: _a, ...rest }) => rest)(extra),
     settings: extra.settings ?? { ack: "reaction" },
     settingsFile,
     app: {
@@ -762,6 +768,120 @@ describe("closed tabs and deleted threads", () => {
       yield* Queue.offer(env.chatEvents, { _tag: "thread.deleted", adapter: "discord", params: { thread: ThreadId.make("not-ours") } })
       yield* Effect.yieldNow
       assert.strictEqual(yield* Queue.size(env.closedTabs), 0)
+    }))
+})
+
+describe("rooms the adapter replaces (Telegram's topics setting)", () => {
+  const saved = (env: { readonly docs: Map<string, { value: unknown; version: number }> }) =>
+    (env.docs.get(Store.docName)?.value as Store.State).adapters.telegram!
+  const connect = (env: Effect.Success<typeof setup>, stored: Store.AdapterState) =>
+    Effect.gen(function*() {
+      env.docs.set(Store.docName, { value: { adapters: { telegram: stored } }, version: 1 })
+      yield* Queue.offer(env.coreEvents, { _tag: "snapshot", seq: 1, terminals: [terminal("t1", { template: "claude" })] })
+      yield* Queue.offer(env.chatEvents, {
+        _tag: "adapter.connected",
+        adapter: "telegram",
+        info: { name: "telegram", version: "0" },
+        capabilities: { ...capabilities, archive: true }
+      })
+    })
+  const drain = (env: Effect.Success<typeof setup>) =>
+    Effect.gen(function*() {
+      for (let i = 0; i < 5; i++) yield* Effect.yieldNow
+      const calls: Array<[string, unknown]> = []
+      while ((yield* Queue.size(env.calls)) > 0) {
+        const call = yield* env.take
+        // A thread by the id it had, or the room it goes to when new.
+        calls.push([call.method, call.method === "thread.ensure" ? (call.params.thread ?? `new in ${call.params.room}`) : call.params.room])
+      }
+      return calls
+    })
+  const relayout = (env: Effect.Success<typeof setup>, version: number) =>
+    Effect.gen(function*() {
+      env.docs.set("herdr-app", { value: layout, version })
+      yield* Queue.offer(env.coreEvents, { _tag: "doc", seq: version, name: "herdr-app", version })
+    })
+
+  /** A topic per tab: a space's topic gives way to a room of its own, each tab gets a topic. */
+  const perTab = (failOnce: { tab?: string }) => (method: string, params: any) => {
+    if (method === "room.ensure") return { room: params.room === undefined || /^\d+$/.test(params.room) ? "sA" : params.room, created: false }
+    if (method !== "thread.ensure") return undefined
+    if (params.thread !== undefined && !params.thread.includes(":")) return { thread: params.thread, created: false }
+    if (failOnce.tab !== undefined && params.thread === failOnce.tab) {
+      delete failOnce.tab
+      return new Error("network: ECONNRESET")
+    }
+    return { thread: params.thread === "10:a" ? "100" : "101", created: true }
+  }
+
+  it.effect("moves every tab into its own thread first, then deletes the space's old room", () =>
+    Effect.gen(function*() {
+      const env = yield* setupWith({ answer: perTab({}) })
+      yield* connect(env, { rooms: { sp1: "10" }, threads: { tb1: { thread: "10:a" }, tb2: { thread: "10:b" } } })
+      assert.deepStrictEqual(yield* drain(env), [
+        ["room.ensure", "10"],
+        ["thread.ensure", "10:a"],
+        ["thread.ensure", "10:b"],
+        ["room.delete", "10"]
+      ])
+      const after = saved(env)
+      assert.deepStrictEqual(after.rooms, { sp1: "sA" })
+      assert.deepStrictEqual(Object.values(after.threads).map((entry) => entry.thread), ["100", "101"])
+      assert.isUndefined(after.retired)
+      // Done: the next sync changes nothing and deletes nothing.
+      yield* relayout(env, 2)
+      assert.deepStrictEqual((yield* drain(env)).map(([method]) => method), ["room.ensure", "thread.ensure", "thread.ensure"])
+    }))
+
+  it.effect("survives a failure half-way: what moved is saved, the old room waits until every tab has moved", () =>
+    Effect.gen(function*() {
+      const env = yield* setupWith({ answer: perTab({ tab: "10:b" }), roomDeleteFailures: 1 })
+      yield* connect(env, { rooms: { sp1: "10" }, threads: { tb1: { thread: "10:a" }, tb2: { thread: "10:b" } } })
+      assert.deepStrictEqual(yield* drain(env), [["room.ensure", "10"], ["thread.ensure", "10:a"], ["thread.ensure", "10:b"]])
+      const half = saved(env)
+      assert.deepStrictEqual(half.rooms, { sp1: "sA" })
+      assert.deepStrictEqual([half.threads.tb1?.thread, half.threads.tb2?.thread], ["100", "10:b"])
+      assert.deepStrictEqual(half.retired, ["10"])
+      // The next sync moves the rest; deleting the old room fails once (the network) and is kept for later.
+      yield* relayout(env, 2)
+      assert.deepStrictEqual(yield* drain(env), [["room.ensure", "sA"], ["thread.ensure", "100"], ["thread.ensure", "10:b"], ["room.delete", "10"]])
+      assert.deepStrictEqual(saved(env).retired, ["10"])
+      assert.strictEqual(saved(env).threads.tb2?.thread, "101")
+      yield* relayout(env, 3)
+      assert.deepStrictEqual((yield* drain(env)).at(-1), ["room.delete", "10"])
+      assert.isUndefined(saved(env).retired)
+    }))
+
+  it.effect("goes back: a topic per space again, the tabs' threads moved into it, the old room deleted", () =>
+    Effect.gen(function*() {
+      const env = yield* setupWith({
+        answer: (method, params) =>
+          method === "room.ensure"
+            ? { room: "20", created: true }
+            : method === "thread.ensure"
+            ? { thread: params.thread?.startsWith("20:") ? params.thread : `20:${params.thread}`, created: true }
+            : undefined
+      })
+      yield* connect(env, { rooms: { sp1: "sA" }, threads: { tb1: { thread: "100" }, tb2: { thread: "101" } } })
+      assert.deepStrictEqual(yield* drain(env), [["room.ensure", "sA"], ["thread.ensure", "100"], ["thread.ensure", "101"], ["room.delete", "sA"]])
+      assert.deepStrictEqual(saved(env).rooms, { sp1: "20" })
+      assert.deepStrictEqual(Object.values(saved(env).threads).map((entry) => entry.thread), ["20:100", "20:101"])
+    }))
+
+  it.effect("a tab closed from the chat keeps its thread, archived once the tab is gone", () =>
+    Effect.gen(function*() {
+      const env = yield* setup
+      yield* connect(env, { rooms: {}, threads: {} })
+      yield* drain(env)
+      const thread = saved(env).threads.tb2!.thread
+      yield* Queue.offer(env.chatEvents, { _tag: "thread.deleted", adapter: "telegram", params: { thread: ThreadId.make(thread), archive: true } })
+      assert.strictEqual(yield* Queue.take(env.closedTabs), "tb2")
+      assert.strictEqual(saved(env).threads.tb2?.thread, thread) // kept for the archive
+      env.docs.set("herdr-app", { value: { spaces: [{ ...layout.spaces[0]!, tabs: [layout.spaces[0]!.tabs[0]!] }] }, version: 2 })
+      yield* Queue.offer(env.coreEvents, { _tag: "doc", seq: 2, name: "herdr-app", version: 2 })
+      const calls = yield* drain(env)
+      assert.deepStrictEqual(calls.slice(-2), [["room.ensure", undefined], ["thread.ensure", thread]])
+      assert.deepStrictEqual(Object.keys(saved(env).archive?.threads ?? {}), [thread])
     }))
 })
 

@@ -5,6 +5,7 @@
  */
 import type { CommandSpec } from "../../protocol/Chat.ts"
 import { menu, usage } from "./Text.ts"
+import type { Mode } from "./Topics.ts"
 
 /** The adapter's own commands, answered without the bridge and never forwarded to an agent. */
 export const ownSpecs: ReadonlyArray<CommandSpec> = [
@@ -17,7 +18,7 @@ export const ownSpecs: ReadonlyArray<CommandSpec> = [
     ]
   },
   { name: "tabs", description: "This space's tabs and what they are doing", options: [] },
-  { name: "tab close", description: "Close the tab you last addressed (asks first)", options: [] },
+  { name: "tab close", description: "Close this tab (asks first)", options: [] },
   { name: "exit", description: "Close this space, its agents and the topic (asks first with 2+ tabs)", options: [] },
   { name: "settings", description: "This machine's settings: acknowledgement, new Claude tabs' mode and model, folders", options: [] },
   { name: "help", description: "What you can do here", options: [] }
@@ -44,20 +45,40 @@ const line = (spec: CommandSpec) => {
 }
 
 /**
- * `/help`, as Markdown (the adapter sends it as Telegram HTML). In a space's
- * topic the topic's commands come first; elsewhere making a space does.
+ * `/help`, as Markdown (the adapter sends it as Telegram HTML), for the
+ * `topics` setting's layout. In a space's (or tab's) topic the topic's
+ * commands come first; elsewhere making a space does.
  */
-export const helpText = (bridge: ReadonlyArray<CommandSpec>, where: "topic" | "elsewhere") => {
+export const helpText = (bridge: ReadonlyArray<CommandSpec>, where: "topic" | "elsewhere", mode: Mode = "space") => {
   const specs = allSpecs(bridge)
   const order = [...inTopic]
   const topic = specs.filter((spec) => inTopic.has(spec.name))
     .sort((a, b) => order.indexOf(a.name) - order.indexOf(b.name))
     .map(line)
   const anywhere = specs.filter((spec) => !inTopic.has(spec.name)).map(line)
+  const settings = "• /settings: this machine's settings, `topics` among them: a topic per tab, or per space with its tabs inside"
+  if (mode === "tab") {
+    const spaces = [
+      "**Spaces**: just send /space for buttons: make one (folder, then name, then 💬 Open), close one, list them",
+      "• A message in General = a task: pick its space, and a new tab with its own topic starts on it",
+      "• A new topic in the group: pick its space, and it becomes a new tab there",
+      ...anywhere,
+      settings
+    ]
+    const tabs = [
+      where === "topic" ? "**This topic is a tab**: everything you write here goes to its agent" : "**Every tab has its own topic** (`space · tab`): what you write there goes to its agent",
+      ...topic,
+      "• /tab alone gives buttons; closing the topic closes the tab",
+      "• `//exit`, `//help`: send the command to Claude instead of the bot",
+      "• Buttons under a prompt (🔐 Allow / Allow always / Deny) answer the agent"
+    ]
+    return (where === "topic" ? [...tabs, "", ...spaces] : [...spaces, "", ...tabs]).join("\n")
+  }
   const spaces = [
     "**Spaces**: just send /space for buttons: make one (folder, then name, then 💬 Open), close one, list them",
     "• A new topic in the group = a new space with Claude, in `~/<name>` (made if missing)",
-    ...anywhere
+    ...anywhere,
+    settings
   ]
   const tabs = [
     where === "topic" ? "**This topic is a space**: /tab alone gives buttons" : "**Inside a space's topic**: /tab alone gives buttons",

@@ -2,7 +2,19 @@ import { assert, describe, it } from "@effect/vitest"
 import { allSpecs, helpText, menuOf } from "../src/adapters/telegram/Help.ts"
 import { buttonRows, menu, parseCommand, richLabelled, richMarkdown, splitRich, toHtml, usage, withoutBotName } from "../src/adapters/telegram/Text.ts"
 import { specs as commandSpecs } from "../src/bridge/Commands.ts"
-import { exitPlan, isTab, labelled, ownCommand, topicOf, Topics } from "../src/adapters/telegram/Topics.ts"
+import {
+  exitHint,
+  exitPlan,
+  isOwnTopic,
+  isSpaceRoom,
+  isTab,
+  labelled,
+  maxTopicName,
+  ownCommand,
+  tabTopicName,
+  topicOf,
+  Topics
+} from "../src/adapters/telegram/Topics.ts"
 import type { CommandSpec } from "../src/protocol/Chat.ts"
 
 describe("toHtml", () => {
@@ -127,11 +139,64 @@ describe("/exit and the adapter's own commands", () => {
     assert.deepStrictEqual(exitPlan(topics, undefined), { _tag: "hint" }) // General or the DM
     assert.deepStrictEqual(exitPlan(topics, "10"), { _tag: "hint" }) // not a space's topic
     topics.rooms.set("10", "api")
-    assert.deepStrictEqual(exitPlan(topics, "10"), { _tag: "close", name: "api" })
+    assert.deepStrictEqual(exitPlan(topics, "10"), { _tag: "close", room: "10", name: "api" })
     topics.add("10", "✳️1")
-    assert.deepStrictEqual(exitPlan(topics, "10"), { _tag: "close", name: "api" })
+    assert.deepStrictEqual(exitPlan(topics, "10"), { _tag: "close", room: "10", name: "api" })
     topics.add("10", "✳️review")
-    assert.deepStrictEqual(exitPlan(topics, "10"), { _tag: "confirm", name: "api", labels: ["✳️1", "✳️review"] })
+    assert.deepStrictEqual(exitPlan(topics, "10", "space"), { _tag: "confirm", room: "10", name: "api", labels: ["✳️1", "✳️review"] })
+  })
+})
+
+describe("Topics (one topic per tab)", () => {
+  it("names a tab's topic after its space and tab, cut to Telegram's 128 characters", () => {
+    assert.strictEqual(tabTopicName("api", "✳️fix"), "api · ✳️fix")
+    const long = tabTopicName("a".repeat(100), `✳️${"b".repeat(60)}`)
+    assert.isAtMost(long.length, maxTopicName)
+    assert.isTrue(long.startsWith(`${"a".repeat(100)} · ✳️b`))
+    assert.isTrue(long.endsWith("…"))
+    // Never half an emoji.
+    const emoji = tabTopicName("a".repeat(124), "🐱🐱🐱")
+    assert.isAtMost(emoji.length, maxTopicName)
+    assert.notMatch(emoji, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/)
+  })
+
+  it("tells a space without a topic, a topic of ours and General apart", () => {
+    const topics = new Topics()
+    const room = topics.newSpace("api", 1000)
+    assert.isTrue(isSpaceRoom(room))
+    assert.isFalse(isSpaceRoom("123"))
+    assert.isFalse(isSpaceRoom("123:abc"))
+    assert.isTrue(isOwnTopic("123"))
+    assert.isFalse(isOwnTopic("1")) // General
+    assert.isFalse(isOwnTopic(room))
+    assert.isFalse(isOwnTopic("123:abc"))
+    assert.strictEqual(topics.spaces.get(room), "api")
+  })
+
+  it("maps each topic to its tab, a space's open tabs, and keeps an archived one out", () => {
+    const topics = new Topics()
+    const api = topics.newSpace("api")
+    const web = topics.newSpace("web")
+    topics.tabTopics.set("11", { room: api, label: "✳️1" })
+    topics.tabTopics.set("12", { room: api, label: "✳️review" })
+    topics.tabTopics.set("21", { room: web, label: "✳️ui" })
+    assert.deepStrictEqual(topics.tabsIn(api).map(([topic]) => topic), ["11", "12"])
+    topics.status("12", "working")
+    assert.strictEqual(topics.tabTopic("12")?.state, "working")
+    topics.tabTopics.get("11")!.archived = true
+    assert.isUndefined(topics.tabTopic("11"))
+    assert.deepStrictEqual(topics.tabsIn(api).map(([topic]) => topic), ["12"])
+  })
+
+  it("/exit in a tab's topic closes its space, after a confirm with 2+ tabs", () => {
+    const topics = new Topics()
+    const api = topics.newSpace("api")
+    topics.tabTopics.set("11", { room: api, label: "✳️1" })
+    assert.deepStrictEqual(exitPlan(topics, "11", "tab"), { _tag: "close", room: api, name: "api" })
+    topics.tabTopics.set("12", { room: api, label: "✳️review" })
+    assert.deepStrictEqual(exitPlan(topics, "12", "tab"), { _tag: "confirm", room: api, name: "api", labels: ["✳️1", "✳️review"] })
+    assert.deepStrictEqual(exitPlan(topics, "99", "tab"), { _tag: "hint" })
+    assert.include(exitHint("tab"), "tab's topic")
   })
 })
 
@@ -167,6 +232,21 @@ describe("/help and the / menu", () => {
       assert.include(text, "Allow / Allow always / Deny")
       assert.include(text, "`//exit`, `//help`: send the command to Claude instead of the bot")
       assert.include(text, "`/mode [mode]`")
+    }
+  })
+
+  it("explains a topic per tab: the topic is the tab, General takes tasks", () => {
+    const topic = helpText(bridge, "topic", "tab").split("\n")
+    const elsewhere = helpText(bridge, "elsewhere", "tab")
+    assert.strictEqual(topic[0], "**This topic is a tab**: everything you write here goes to its agent")
+    assert.include(elsewhere, "A message in General = a task")
+    assert.include(elsewhere, "A new topic in the group: pick its space")
+    assert.notInclude(elsewhere, "Swipe-reply")
+    for (const text of [topic.join("\n"), elsewhere]) {
+      assert.include(text, "`topics`")
+      for (const spec of allSpecs(bridge)) assert.include(text, `\`${usage(spec)}\``)
+      const out = toHtml(text)
+      assert.notMatch(out.replace(/<\/?(b|code)>/g, ""), /[<>]/)
     }
   })
 

@@ -33,6 +33,12 @@ const AdapterState = Schema.Struct({
   rooms: Schema.Record(Schema.String, Schema.String),
   threads: Schema.Record(Schema.String, ThreadEntry),
   archive: Schema.optionalKey(Archive),
+  /**
+   * Rooms the adapter replaced (room.ensure answered another id, as when the
+   * Telegram adapter changes how it lays out topics), deleted once their
+   * space's threads have moved: kept here until then, so a restart retries.
+   */
+  retired: Schema.optionalKey(Schema.Array(Schema.String)),
   /** The live status message in the direct conversation. */
   dashboard: Schema.optionalKey(Schema.String)
 })

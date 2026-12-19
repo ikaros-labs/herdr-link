@@ -68,7 +68,8 @@ export const BridgeToAdapter = {
   "room.ensure": request(
     "room.ensure",
     "Make sure a private room (owner and bot only) exists with this name. With `room`, reuse it and rename if " +
-      "needed; if it is gone or absent, create a new one. Returns the id to store.",
+      "needed; if it is gone or absent, create a new one. Returns the id to store. An answer with another id than " +
+      "`room` replaces it: the bridge deletes the old room (room.delete) once the space's threads are ensured.",
     Schema.Struct({
       room: Schema.optionalKey(RoomId),
       name: Schema.NonEmptyString
@@ -200,8 +201,9 @@ export const AdapterToBridge = {
   ),
   "thread.deleted": notification(
     "thread.deleted",
-    "A thread is gone (deleted by the owner or by the platform).",
-    Schema.Struct({ thread: ThreadId })
+    "A thread is gone (deleted by the owner or by the platform). With `archive`, the owner closed the tab from " +
+      "the chat and the thread stays: it is archived like the thread of a tab closed in herdr.",
+    Schema.Struct({ thread: ThreadId, archive: Schema.optionalKey(Schema.Boolean) })
   ),
   "message.received": notification(
     "message.received",

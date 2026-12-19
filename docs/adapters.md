@@ -16,7 +16,7 @@ The machine-readable reference is [`schema/chat.openrpc.json`](../schema/chat.op
 | herdr-link says | means | Discord | Telegram | Slack (for example) |
 | --- | --- | --- | --- | --- |
 | **room** | a herdr space | a category | a forum topic | a channel section |
-| **thread** | a herdr tab | a text channel | a tab inside the space's topic: its messages are labelled with the tab, replies pick it (`<topic>:<key>`) | a channel |
+| **thread** | a herdr tab | a text channel | a forum topic of its own (`topics = "tab"`, the room then exists only in the adapter); or, with `topics = "space"`, a tab inside the space's topic: its messages are labelled with the tab, replies pick it (`<topic>:<key>`) | a channel |
 | **direct** | the owner's private chat with the bot | the DM | the private chat | the DM |
 | **action** | a button under a message | a button | an inline keyboard button | a block button |
 
@@ -99,7 +99,7 @@ an error.
 
 | method | params | result | what to do |
 | --- | --- | --- | --- |
-| `room.ensure` | `room?`, `name` | `room`, `created` | Make sure a **private** room (only the owner and the bot) exists with this name. With `room`: reuse it, rename if needed; if it is gone, create a new one. |
+| `room.ensure` | `room?`, `name` | `room`, `created` | Make sure a **private** room (only the owner and the bot) exists with this name. With `room`: reuse it, rename if needed; if it is gone, create a new one. An answer with another id replaces `room`: the bridge deletes the old one (`room.delete`) once the space's threads are ensured, and remembers it until then (an adapter changing its layout, like Telegram's `topics` setting). |
 | `room.delete` | `room` | `{}` | Delete a room you made. The bridge empties it first. |
 | `thread.ensure` | `room?`, `thread?`, `name?`, `topic?` | `thread`, `created` | Same for a thread in `room`: create, or reuse by id, move into `room`, rename and set the topic when given. `name` is only required to create. |
 | `thread.delete` | `thread` | `{}` | Delete a thread you made, with its history. |
@@ -133,7 +133,7 @@ Report only what **the owner** did. Notifications are handled in order.
 | `action.pressed` | notification | `place`, `message`, `action` (the id the bridge gave the button or choice) |
 | `reaction.added` | notification | `place`, `message`, `emoji` |
 | `thread.created` | notification | `room?`, `thread`, `name`, `agent?`, `task?` |
-| `thread.deleted` | notification | `thread` |
+| `thread.deleted` | notification | `thread`, `archive?` |
 | `room.deleted` | notification | `room` |
 | `command.invoked` | **request** | `place`, `command`, `args` → result `{"text": "…", "actions?": […]}`: show it as the reply, with `actions` as buttons (a press comes back as `action.pressed`) |
 | `space.create` | **request** | `name`, `folder`, `agent?`, `tab?`, `task?`, `voice?` → result `{"room?", "thread?"}` |
