@@ -7,7 +7,9 @@
  * - `tab` (default): every herdr tab is a topic of its own, `<space> · <tab>`
  *   (the thread id is the topic id); a space is a room with no topic. A topic
  *   the owner makes asks which space, then becomes a new tab there. A closed
- *   tab's topic is closed and deleted with the archive (`capabilities.archive`).
+ *   tab's topic is deleted by the bridge (setting `closed = delete`, the
+ *   default), or closed and deleted with the archive (`closed = archive`;
+ *   `capabilities.archive`).
  * - `space`: every herdr space is a topic (a room), and the space's tabs live
  *   inside it (threads `<topic>:<key>`): their messages carry the tab's label,
  *   and the owner picks a tab by replying to its message (else the one last
@@ -918,7 +920,7 @@ const run = Effect.gen(function*() {
         : { text: `${agent.emoji} ${agent.name} is starting in a new tab${name === "" ? "" : ` **${name}**`}; your next message here goes to it.` }
     })
 
-  /** Closes a tab (its agent ends). Its own topic stays, closed and archived by the bridge's next sync. */
+  /** Closes a tab (its agent ends). Its own topic stays until the bridge's next sync deletes or archives it (`closed`). */
   const closeTab = (thread: string) =>
     Effect.gen(function*() {
       if (topics.tabTopics.has(thread)) return yield* peer.notify("thread.deleted", { thread: ThreadId.make(thread), archive: true })
@@ -1213,7 +1215,7 @@ const run = Effect.gen(function*() {
       s,
       topic,
       to,
-      "Here, `/mode` shows and switches this tab's Claude mode. This machine's settings (acknowledgement, mode and model of new Claude tabs, folders, topics) are in the private chat:",
+      "Here, `/mode` shows and switches this tab's Claude mode. This machine's settings (acknowledgement, mode and model of new Claude tabs, folders, topics, closed tabs) are in the private chat:",
       [],
       s.me.username === undefined ? [] : [{ label: "⚙️ Open settings", url: `https://t.me/${s.me.username}?start=settings` }]
     )

@@ -2,8 +2,9 @@
  * This machine's settings, changed from the chat (`/settings`): how the
  * owner's messages are acknowledged, whether prompts typed at the computer
  * are shown in the chat, the permission mode and model of new
- * Claude tabs, where new spaces' folders go, and (Telegram) whether a forum
- * topic stands for a tab or a space.
+ * Claude tabs, where new spaces' folders go, (Telegram) whether a forum
+ * topic stands for a tab or a space, and whether a closed tab's thread is
+ * deleted at once or kept a week in the archive.
  *
  * Each value comes from `settings.json` in the state folder when the owner
  * set it there ("set here"), else from the config's `[settings]` ("from
@@ -16,8 +17,8 @@ import { join, sep } from "node:path"
 import type { Settings as ConfigSettings } from "../Config.ts"
 import { stateDir } from "./LocalState.ts"
 
-export type Key = "ack" | "mirror" | "claude_mode" | "claude_model" | "folders" | "topics"
-export const keys: ReadonlyArray<Key> = ["ack", "mirror", "claude_mode", "claude_model", "folders", "topics"]
+export type Key = "ack" | "mirror" | "claude_mode" | "claude_model" | "folders" | "topics" | "closed"
+export const keys: ReadonlyArray<Key> = ["ack", "mirror", "claude_mode", "claude_model", "folders", "topics", "closed"]
 export type Ack = "message" | "reaction" | "none"
 export type Source = "here" | "config" | "default"
 
@@ -124,6 +125,15 @@ export const defs: Readonly<Record<Key, Def>> = {
       { value: "space", label: "One per space, its tabs inside" }
     ],
     check: (value) => (value === "tab" || value === "space" ? undefined : "tab or space")
+  },
+  closed: {
+    label: "Closed tabs' topics",
+    fallback: "delete",
+    choices: [
+      { value: "delete", label: "🗑 Deleted at once" },
+      { value: "archive", label: "📦 Archived, deleted after 7 days" }
+    ],
+    check: (value) => (value === "delete" || value === "archive" ? undefined : "delete or archive")
   }
 }
 

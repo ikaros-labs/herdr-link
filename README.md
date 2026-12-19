@@ -45,7 +45,7 @@ for anything else.
 | the agent finishes / needs you | "✅ Done" / "⚠️ Needs you" |
 | a permission prompt | 🔐 with Allow, Allow always, Deny |
 | a question form (Claude Code's AskUserQuestion) | each question with its options as buttons; or write your own answer |
-| a tab or space closed | its thread moves to `📦 archive`, deleted after 7 days |
+| a tab or space closed | its thread is deleted (setting `closed = archive`: moved to `📦 archive`, deleted after 7 days) |
 
 | In the chat | In herdr |
 | --- | --- |

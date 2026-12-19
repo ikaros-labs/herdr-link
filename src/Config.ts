@@ -71,7 +71,9 @@ export const Settings = Schema.Struct({
   /** Prompts typed into a Claude tab at the computer are shown in its thread (`on`, the default) or not. */
   mirror: Schema.optionalKey(Schema.Literals(["on", "off"])),
   /** Telegram: a forum topic per tab (`tab`, the default) or per space, its tabs inside (`space`). */
-  topics: Schema.optionalKey(Schema.Literals(["tab", "space"]))
+  topics: Schema.optionalKey(Schema.Literals(["tab", "space"])),
+  /** A closed tab's thread: deleted at once (`delete`, the default) or kept 7 days in the archive (`archive`). */
+  closed: Schema.optionalKey(Schema.Literals(["delete", "archive"]))
 })
 export type Settings = typeof Settings.Type
 

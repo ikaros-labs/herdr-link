@@ -8,6 +8,19 @@ change the config or the chat protocol). Where it's heading:
 
 ## Unreleased
 
+## 0.7.2 (2026-12-19)
+
+### Changed
+
+- A closed tab's topic (Discord: its channel) is now deleted as soon as the
+  tab closes, however it was closed: from the chat, `/tab close`, `/exit` or
+  at the computer. Closed topics no longer pile up in the group. The new
+  setting `closed` (`/settings` → **Closed tabs' topics**, or `[settings]`
+  in the config) brings back the old way: `archive` closes the topic and
+  deletes it after 7 days. Switching to `delete`, and the first start of
+  0.7.2, deletes what waits in `📦 archive` and then the empty archive
+  room; General and topics herdr-link didn't make are never touched.
+
 ## 0.7.1 (2026-12-19)
 
 ### Fixed

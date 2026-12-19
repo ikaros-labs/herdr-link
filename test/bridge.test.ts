@@ -646,8 +646,9 @@ describe("closed tabs and deleted threads", () => {
     ]
   }
 
-  const start = Effect.gen(function*() {
-    const env = yield* setup
+  const archiving = { ack: "reaction", closed: "archive" } as const
+  const startWith = (settings?: ConfigSettings) => Effect.gen(function*() {
+    const env = yield* setupWith(settings === undefined ? {} : { settings })
     env.docs.set("herdr-app", { value: twoSpaces, version: 1 })
     yield* Queue.offer(env.coreEvents, { _tag: "snapshot", seq: 1, terminals: [terminal("t1", { template: "claude" })] })
     yield* Queue.offer(env.chatEvents, { _tag: "adapter.connected", adapter: "discord", info: { name: "d", version: "0" }, capabilities })
@@ -655,6 +656,7 @@ describe("closed tabs and deleted threads", () => {
     yield* Effect.yieldNow
     return env
   })
+  const start = startWith()
 
   const relayout = (env: Effect.Success<typeof setup>, value: unknown, version: number) =>
     Effect.gen(function*() {
@@ -698,9 +700,27 @@ describe("closed tabs and deleted threads", () => {
       assert.deepStrictEqual(rooms(), ["sp1"])
     }))
 
-  it.effect("archives the threads of closed tabs, deletes the room of a closed space, and sweeps after a week", () =>
+  it.effect("deletes a closed tab's thread at once by default (closed = delete): no archive room", () =>
     Effect.gen(function*() {
       const env = yield* start
+      // Closed at the desk: tab tb2 ("Shell Tab") and the whole space sp2.
+      yield* relayout(env, { spaces: [{ ...layout.spaces[0]!, tabs: [layout.spaces[0]!.tabs[0]!] }] }, 2)
+      yield* env.take // room.ensure api
+      yield* env.take // thread.ensure main
+      const calls = yield* drain(env)
+      assert.deepStrictEqual(calls.map((c) => [c.method, c.params]), [
+        ["thread.delete", { thread: "thread-Shell Tab" }],
+        ["thread.delete", { thread: "thread-ui" }],
+        ["room.delete", { room: "room-web" }]
+      ])
+      const saved = (env.docs.get(Store.docName)?.value as Store.State).adapters.discord!
+      assert.deepStrictEqual(Object.keys(saved.threads), ["tb1"])
+      assert.isUndefined(saved.archive)
+    }))
+
+  it.effect("archives the threads of closed tabs (closed = archive), deletes the room of a closed space, and sweeps after a week", () =>
+    Effect.gen(function*() {
+      const env = yield* startWith(archiving)
       // Close tab tb2 ("Shell Tab") and the whole space sp2.
       yield* relayout(env, { spaces: [{ ...layout.spaces[0]!, tabs: [layout.spaces[0]!.tabs[0]!] }] }, 2)
       yield* env.take // room.ensure api
@@ -726,6 +746,72 @@ describe("closed tabs and deleted threads", () => {
       ])
       const after = (env.docs.get(Store.docName)?.value as Store.State).adapters.discord!
       assert.deepStrictEqual(after.archive?.threads, {})
+    }))
+
+  it.effect("keeps an archived thread through day 6 with closed = archive", () =>
+    Effect.gen(function*() {
+      const env = yield* startWith(archiving)
+      yield* relayout(env, { spaces: [layout.spaces[0]!] }, 2)
+      yield* Effect.all(Array.from({ length: 3 }, () => env.take)) // the room and threads left
+      yield* drain(env)
+      yield* TestClock.adjust("6 days")
+      const calls = yield* drain(env)
+      assert.isFalse(calls.some((c) => c.method === "thread.delete"))
+      const saved = (env.docs.get(Store.docName)?.value as Store.State).adapters.discord!
+      assert.deepStrictEqual(Object.keys(saved.archive?.threads ?? {}), ["thread-ui"])
+    }))
+
+  it.effect("switching to closed = delete empties the archive at once: its threads, then its room; nothing else", () =>
+    Effect.gen(function*() {
+      const env = yield* startWith(archiving)
+      yield* relayout(env, { spaces: [layout.spaces[0]!] }, 2)
+      yield* Effect.all(Array.from({ length: 3 }, () => env.take)) // the room and threads left
+      yield* drain(env)
+      const before = (env.docs.get(Store.docName)?.value as Store.State).adapters.discord!
+      assert.deepStrictEqual(Object.keys(before.archive?.threads ?? {}), ["thread-ui"])
+
+      const reply = yield* Deferred.make<any, any>()
+      yield* Queue.offer(env.chatEvents, { _tag: "settings.set", adapter: "discord", params: { key: "closed", value: "delete" }, reply } as any)
+      yield* Deferred.await(reply)
+      for (let i = 0; i < 5; i++) yield* Effect.yieldNow
+      const calls = (yield* drain(env)).filter((c) => c.method.endsWith(".delete"))
+      assert.deepStrictEqual(calls.map((c) => [c.method, c.params]), [
+        ["thread.delete", { thread: "thread-ui" }],
+        ["room.delete", { room: "room-📦 archive" }]
+      ])
+      const after = (env.docs.get(Store.docName)?.value as Store.State).adapters.discord!
+      assert.isUndefined(after.archive)
+      assert.deepStrictEqual(Object.keys(after.threads).sort(), ["tb1", "tb2"])
+
+      // Idempotent: the next sync deletes nothing.
+      yield* relayout(env, { spaces: [layout.spaces[0]!] }, 3)
+      assert.isFalse((yield* drain(env)).some((c) => c.method.endsWith(".delete")))
+    }))
+
+  it.effect("the first start with closed = delete empties an archive left from before", () =>
+    Effect.gen(function*() {
+      const env = yield* setup
+      env.docs.set(Store.docName, {
+        value: {
+          adapters: {
+            discord: {
+              rooms: { sp1: "room-api" },
+              threads: { tb1: { thread: "thread-main" }, tb2: { thread: "thread-Shell Tab" } },
+              archive: { room: "arch", threads: { old: { tab: "tb0", archivedAt: 0 } } }
+            }
+          }
+        },
+        version: 1
+      })
+      yield* Queue.offer(env.coreEvents, { _tag: "snapshot", seq: 1, terminals: [terminal("t1", { template: "claude" })] })
+      yield* Queue.offer(env.chatEvents, { _tag: "adapter.connected", adapter: "discord", info: { name: "d", version: "0" }, capabilities })
+      for (let i = 0; i < 5; i++) yield* Effect.yieldNow
+      const calls = (yield* drain(env)).filter((c) => c.method.endsWith(".delete"))
+      assert.deepStrictEqual(calls.map((c) => [c.method, c.params]), [
+        ["thread.delete", { thread: "old" }],
+        ["room.delete", { room: "arch" }]
+      ])
+      assert.isUndefined((env.docs.get(Store.docName)?.value as Store.State).adapters.discord!.archive)
     }))
 
   it.effect("archives nothing when the layout comes back empty", () =>
@@ -868,9 +954,25 @@ describe("rooms the adapter replaces (Telegram's topics setting)", () => {
       assert.deepStrictEqual(Object.values(saved(env).threads).map((entry) => entry.thread), ["20:100", "20:101"])
     }))
 
-  it.effect("a tab closed from the chat keeps its thread, archived once the tab is gone", () =>
+  it.effect("a tab closed from the chat (closed = delete): its thread is deleted once the tab is gone", () =>
     Effect.gen(function*() {
       const env = yield* setup
+      yield* connect(env, { rooms: {}, threads: {} })
+      yield* drain(env)
+      const thread = saved(env).threads.tb2!.thread
+      yield* Queue.offer(env.chatEvents, { _tag: "thread.deleted", adapter: "telegram", params: { thread: ThreadId.make(thread), archive: true } })
+      assert.strictEqual(yield* Queue.take(env.closedTabs), "tb2")
+      env.docs.set("herdr-app", { value: { spaces: [{ ...layout.spaces[0]!, tabs: [layout.spaces[0]!.tabs[0]!] }] }, version: 2 })
+      yield* Queue.offer(env.coreEvents, { _tag: "doc", seq: 2, name: "herdr-app", version: 2 })
+      const calls = yield* drain(env)
+      assert.deepStrictEqual(calls.at(-1), ["thread.delete", undefined])
+      assert.isUndefined(saved(env).archive)
+      assert.isUndefined(saved(env).threads.tb2)
+    }))
+
+  it.effect("a tab closed from the chat keeps its thread, archived once the tab is gone (closed = archive)", () =>
+    Effect.gen(function*() {
+      const env = yield* setupWith({ settings: { ack: "reaction", closed: "archive" } })
       yield* connect(env, { rooms: {}, threads: {} })
       yield* drain(env)
       const thread = saved(env).threads.tb2!.thread
@@ -1537,7 +1639,7 @@ describe("machines", () => {
 
   it.effect("keeps a separate archive per computer", () =>
     Effect.gen(function*() {
-      const env = yield* setupWith({ machine: "laptop" })
+      const env = yield* setupWith({ machine: "laptop", settings: { ack: "reaction", closed: "archive" } })
       yield* Queue.offer(env.coreEvents, { _tag: "snapshot", seq: 1, terminals: [] })
       yield* Queue.offer(env.chatEvents, { _tag: "adapter.connected", adapter: "discord", info: { name: "d", version: "0" }, capabilities })
       yield* Effect.all([env.take, env.take, env.take])

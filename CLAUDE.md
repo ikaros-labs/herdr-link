@@ -145,7 +145,7 @@ adapters. Each port is an Effect `Context.Service`; tests use fakes.
   in the adapter's memory (no topic; `📦 archive` is one too), a thread is
   the topic id, named `<space> · <label>` (128 max); `capabilities.archive`
   true, so a closed tab's topic is closed (`thread.ensure` without a name)
-  and deleted by the sweep; `/tab close` and closing the topic send
+  and deleted by the sweep (`closed = archive`; with `delete` the sync deletes it at once); `/tab close` and closing the topic send
   `thread.deleted` with `archive: true`; an owner-made topic and a General
   task (or `/tab new` there) ask "Which space?" (`tg:in:` / `tg:nt:`), the
   picked topic's early messages replayed after `thread.created`. Never
@@ -250,8 +250,11 @@ adapters. Each port is an Effect `Context.Service`; tests use fakes.
   agent's first task (`task` of `tab.new`): Telegram creates a topic only
   together with its first message. The thread is linked before the layout
   change lands, so the sync renames it instead of making another.
-- **Closed in herdr:** a tab's thread moves to `📦 archive` and is deleted
-  after 7 days (hourly sweep, at most 45 kept); a closed space's room is
+- **Closed in herdr:** with the setting `closed = delete` (default) a tab's
+  thread is deleted at once, and the archive (left from before, or from
+  `archive`) is emptied and its room deleted on the next sync (a switch syncs
+  at once); with `closed = archive` it moves to `📦 archive` and is deleted
+  after 7 days (hourly sweep, at most 45 kept). A closed space's room is
   deleted. An empty layout archives nothing (likely the app restarting).
 - **Deleted by the owner:** the tab is closed in herdr (`tab.close`, else
   `terminal.kill`). The bot's own creations and deletions are never reported
@@ -270,7 +273,7 @@ adapters. Each port is an Effect `Context.Service`; tests use fakes.
   terminal); a prompt with the same folded text within 30 min, or any in that
   terminal within 10 s, is ours (each entry once). Setting `mirror`. Local
   slash commands (`/clear`, `/model`) never fire it; `/init` does.
-- **Settings** (`/settings`): `ack`, `mirror`, `claude_mode`, `claude_model`, `folders`, `topics`
+- **Settings** (`/settings`): `ack`, `mirror`, `claude_mode`, `claude_model`, `folders`, `topics`, `closed`
   (`Settings.ts`; `settings.get` / `settings.set`). Claude agents (program or
   template `claude`) get `--permission-mode` / `--model` unless their argv has
   them (or `--dangerously-skip-permissions`); `defaultFolder` and the wizard's

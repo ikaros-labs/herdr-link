@@ -117,7 +117,9 @@ herdr-link doctor     # every line ✓
 ```
 
 Then the owner restarts running Claude Code sessions (hooks load at start)
-and writes in a tab's topic: the reply comes back there.
+and writes in a tab's topic: the reply comes back there. A closed tab's topic
+is deleted at once; `/settings` → **Closed tabs' topics** → **Archived** keeps
+it closed for 7 days instead.
 
 ## Upgrade, roll back, remove
 
