@@ -57,7 +57,8 @@ first and walks you through the second.
 ### Telegram: the bot and the group
 
 Every herdr tab becomes a **topic** of one group of yours (named
-`✳️space / tab`); your private chat with the bot is the control room.
+`space · ✳️tab`); your private chat with the bot is the control room. (Or one
+topic per space with its tabs inside: the `topics` setting, below.)
 
 1. Talk to [@BotFather](https://t.me/BotFather): `/newbot`, pick a name and a
    username ending in `bot`, copy the token. Put it in
@@ -150,7 +151,7 @@ category, with a channel per tab. Then:
    commands only for yourself.
 3. On your phone, install the Discord app and sign in.
 
-**Telegram:** a topic per space appears in your group; the commands are in
+**Telegram:** a topic per tab appears in your group; the commands are in
 the bot's `/` menu. Nothing else to set.
 
 ## 5. Try it
@@ -164,7 +165,16 @@ the bot's `/` menu. Nothing else to set.
 - **Send a screenshot:** it lands beside the agent, which gets its path.
 - **Start new work:** create a channel `✳️fix-login` in a space's category: a
   new tab opens with Claude. Without an emoji, the bot asks who works there.
-  On Telegram a topic is a space: every message of a tab starts with its
+  On Telegram a topic is a tab (`topics = "tab"`, the default): what you
+  write in it goes to that tab, `/tab new [name] [task]` there opens a sibling
+  tab in the same space with its own topic, `/tabs` lists the space's tabs
+  with links to their topics, `/tab close` (or closing the topic) closes the
+  tab and its topic stays closed for a week. A task written in General, or a
+  topic you create, asks which space with buttons, then starts a new tab
+  there. With `/settings` → **Telegram topics** → **One per space** (or
+  `topics = "space"` in `[settings]`) a topic is a space instead, and the
+  bot moves the topics over (new ones first, then the old ones are deleted;
+  their history goes with them). Then every message of a tab starts with its
   name in bold. Reply to a tab's message to talk to that tab; a plain message
   goes to the tab you last replied to, else the most recently active one.
   `/tab new [name]` opens another Claude tab in the topic's space, `/tab

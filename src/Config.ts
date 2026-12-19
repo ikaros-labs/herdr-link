@@ -69,7 +69,9 @@ export const Settings = Schema.Struct({
   /** Where new spaces' folders go and where the folder picker starts: `~` or a folder inside it. */
   folders: Schema.optionalKey(Schema.NonEmptyString),
   /** Prompts typed into a Claude tab at the computer are shown in its thread (`on`, the default) or not. */
-  mirror: Schema.optionalKey(Schema.Literals(["on", "off"]))
+  mirror: Schema.optionalKey(Schema.Literals(["on", "off"])),
+  /** Telegram: a forum topic per tab (`tab`, the default) or per space, its tabs inside (`space`). */
+  topics: Schema.optionalKey(Schema.Literals(["tab", "space"]))
 })
 export type Settings = typeof Settings.Type
 

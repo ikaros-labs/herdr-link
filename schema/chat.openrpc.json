@@ -79,7 +79,7 @@
     },
     {
       "name": "room.ensure",
-      "description": "Make sure a private room (owner and bot only) exists with this name. With `room`, reuse it and rename if needed; if it is gone or absent, create a new one. Returns the id to store.",
+      "description": "Make sure a private room (owner and bot only) exists with this name. With `room`, reuse it and rename if needed; if it is gone or absent, create a new one. Returns the id to store. An answer with another id than `room` replaces it: the bridge deletes the old room (room.delete) once the space's threads are ensured.",
       "tags": [
         {
           "$ref": "#/components/tags/bridge-to-adapter"
@@ -631,7 +631,7 @@
     },
     {
       "name": "thread.deleted",
-      "description": "A thread is gone (deleted by the owner or by the platform).",
+      "description": "A thread is gone (deleted by the owner or by the platform). With `archive`, the owner closed the tab from the chat and the thread stays: it is archived like the thread of a tab closed in herdr.",
       "tags": [
         {
           "$ref": "#/components/tags/adapter-to-bridge"
@@ -644,6 +644,13 @@
           "required": true,
           "schema": {
             "$ref": "#/components/schemas/ThreadId"
+          }
+        },
+        {
+          "name": "archive",
+          "required": false,
+          "schema": {
+            "type": "boolean"
           }
         }
       ]

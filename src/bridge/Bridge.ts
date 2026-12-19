@@ -340,11 +340,43 @@ export const run = Effect.fnUntraced(function*(options: {
       const withRooms = capabilities.rooms
       const archives = withRooms && capabilities.archive !== false
       const s = yield* loadStore
-      const before = s.state()
-      const mine = before.adapters[adapter] ?? Store.emptyAdapter
+      const mine = s.state().adapters[adapter] ?? Store.emptyAdapter
       const rooms = { ...mine.rooms }
       const threads = { ...mine.threads }
       const archive = { ...(mine.archive ?? { threads: {} }), threads: { ...mine.archive?.threads } }
+      const retired = new Set(mine.retired ?? [])
+      /** This adapter's state as the sync has it now (copies: the sync goes on changing its own). */
+      const current = (): Store.AdapterState => {
+        const { archive: _, retired: __, ...rest } = mine
+        const keepArchive = archive.room !== undefined || Object.keys(archive.threads).length > 0
+        return {
+          // `...mine` keeps what the sync doesn't own (the dashboard's message).
+          ...rest,
+          rooms: { ...rooms },
+          threads: { ...threads },
+          ...(keepArchive ? { archive: { ...archive, threads: { ...archive.threads } } } : {}),
+          ...(retired.size === 0 ? {} : { retired: [...retired] })
+        }
+      }
+      /**
+       * Saved at once whenever an id changes, so a crash right after the
+       * adapter made a room or thread does not make it again on the next start.
+       */
+      const persist = Effect.suspend(() => {
+        const state = s.state()
+        const next: Store.State = { adapters: { ...state.adapters, [adapter]: current() } }
+        return JSON.stringify(next) === JSON.stringify(state) ? Effect.void : s.save(next)
+      })
+      /** Deletes a room; gone already (NotFound) counts as deleted, any other failure leaves it for the next sync. */
+      const deleteRoom = (room: string, what: string) =>
+        chat.call(adapter, "room.delete", { room: RoomId.make(room) }).pipe(
+          Effect.as(true),
+          Effect.catch((error) =>
+            error._tag === "RpcError" && error.code === ErrorCode.NotFound
+              ? Effect.succeed(true)
+              : Effect.logWarning(`cannot delete the room of ${what} (${error.message}); the next sync retries`).pipe(Effect.as(false))
+          )
+        )
 
       for (const space of spaces) {
         const known = rooms[space.id]
@@ -354,7 +386,12 @@ export const run = Effect.fnUntraced(function*(options: {
             ...(known === undefined ? {} : { room: RoomId.make(known) })
           })).room
           : undefined
-        if (room !== undefined) rooms[space.id] = room
+        if (room !== undefined && room !== known) {
+          // A new room for a known space replaces the old one, deleted once the threads have moved.
+          if (known !== undefined) retired.add(known)
+          rooms[space.id] = room
+          yield* persist
+        }
         for (const tab of space.tabs) {
           const entry = threads[tab.id]
           const emoji = emojiOfTab(tab) ?? entry?.emoji
@@ -365,6 +402,7 @@ export const run = Effect.fnUntraced(function*(options: {
             ...(entry === undefined ? {} : { thread: ThreadId.make(entry.thread) })
           })
           threads[tab.id] = emoji === undefined ? { thread: result.thread } : { thread: result.thread, emoji }
+          if (result.thread !== entry?.thread) yield* persist
         }
       }
 
@@ -397,41 +435,28 @@ export const run = Effect.fnUntraced(function*(options: {
         const liveSpaces = new Set(spaces.map((space) => space.id))
         for (const [spaceId, room] of Object.entries(rooms)) {
           if (liveSpaces.has(spaceId)) continue
-          // Gone already (NotFound) counts as deleted; any other failure keeps the room
-          // for the next sync to try again, so a hiccup never leaves it behind.
-          const deleted = yield* chat.call(adapter, "room.delete", { room: RoomId.make(room) }).pipe(
-            Effect.as(true),
-            Effect.catch((error) =>
-              error._tag === "RpcError" && error.code === ErrorCode.NotFound
-                ? Effect.succeed(true)
-                : Effect.logWarning(`cannot delete the room of closed space ${spaceId} (${error.message}); the next sync retries`).pipe(
-                  Effect.as(false)
-                )
-            )
-          )
-          if (!deleted) continue
+          // A failure keeps the room for the next sync to try again, so a hiccup never leaves it behind.
+          if (!(yield* deleteRoom(room, `closed space ${spaceId}`))) continue
           delete rooms[spaceId]
           yield* Effect.logInfo(`deleted the room of closed space ${spaceId}`)
+        }
+        // Rooms replaced above: every live tab's thread has moved by now.
+        for (const old of [...retired]) {
+          const inUse = Object.values(rooms).includes(old) || archive.room === old
+          if (!inUse && !(yield* deleteRoom(old, "a replaced room"))) continue
+          retired.delete(old)
+          yield* persist
+          if (!inUse) yield* Effect.logInfo(`deleted replaced room ${old}`)
         }
       }
 
       yield* sweepArchive(adapter, archive)
-      const keepArchive = archive.room !== undefined || Object.keys(archive.threads).length > 0
-      const next: Store.State = {
-        // `...mine` keeps what the sync doesn't own (the dashboard's message).
-        adapters: {
-          ...before.adapters,
-          [adapter]: keepArchive ? { ...mine, rooms, threads, archive } : { ...withoutArchive(mine), rooms, threads }
-        }
-      }
-      if (JSON.stringify(next) !== JSON.stringify(before)) yield* s.save(next)
+      yield* persist
       yield* Effect.logInfo(`${adapter}: synced ${spaces.length} spaces`)
     }).pipe(
       Effect.catch((error) => Effect.logWarning(`${adapter}: sync failed: ${error.message}`)),
       Effect.annotateLogs({ adapter })
     )
-
-  const withoutArchive = ({ archive: _, ...rest }: Store.AdapterState) => rest
 
   /** Deletes archived threads older than a week, and the oldest beyond the room's capacity. Mutates `archive`. */
   const sweepArchive = (adapter: string, archive: Store.Archive & { threads: Record<string, unknown> }) =>
@@ -467,7 +492,7 @@ export const run = Effect.fnUntraced(function*(options: {
    * The owner deleted a thread: its tab goes too (Deleted channel → close the
    * tab). An archived thread is just forgotten.
    */
-  const threadDeleted = (adapter: string, thread: string) =>
+  const threadDeleted = (adapter: string, thread: string, archived = false) =>
     Effect.gen(function*() {
       const s = yield* loadStore
       const state = s.state()
@@ -479,10 +504,13 @@ export const run = Effect.fnUntraced(function*(options: {
       }
       const tabId = Object.entries(mine.threads).find(([, entry]) => entry.thread === thread)?.[0]
       if (tabId === undefined) return
-      const { [tabId]: _, ...threads } = mine.threads
-      yield* s.save({ adapters: { ...state.adapters, [adapter]: { ...mine, threads } } })
+      if (!archived) {
+        const { [tabId]: _, ...threads } = mine.threads
+        yield* s.save({ adapters: { ...state.adapters, [adapter]: { ...mine, threads } } })
+      }
+      // Closed from the chat with the thread kept: the sync archives it once the tab is gone.
       const tab = spaces.flatMap((space) => space.tabs).find((t) => t.id === tabId)
-      yield* Effect.logInfo(`${adapter}: thread of tab ${tab?.name ?? tabId} deleted; closing the tab`)
+      yield* Effect.logInfo(`${adapter}: thread of tab ${tab?.name ?? tabId} ${archived ? "closed" : "deleted"}; closing the tab`)
       yield* options.app.closeTab(tabId).pipe(
         Effect.catch((error) =>
           Effect.logWarning(`cannot close tab ${tabId} in herdr-app (${error.message}); ending its terminals`).pipe(
@@ -2062,7 +2090,7 @@ export const run = Effect.fnUntraced(function*(options: {
           ? answerMode(event.adapter, event.params)
           : answerPrompt(event.adapter, event.params)
       case "thread.deleted":
-        return threadDeleted(event.adapter, event.params.thread)
+        return threadDeleted(event.adapter, event.params.thread, event.params.archive === true)
       default:
         return Effect.logDebug(`${event.adapter}: ${event._tag} (not handled yet)`)
     }

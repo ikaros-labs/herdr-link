@@ -73,6 +73,7 @@ one here, and applies at once, without a restart, until **Reset to config**.
 | `mirror` | `on` (default): a prompt typed into a Claude tab at the computer shows in its thread, quoted, silent ([desk prompts](agents.md#desk-prompts)); `off`: not shown. |
 | `claude_mode` | `--permission-mode` for the Claude tabs herdr-link starts: `default` (no flag: Claude's own settings decide), `bypassPermissions`, `acceptEdits`, `manual`, `plan` (also `auto`, `dontAsk`). Not added when the agent's `argv` already passes `--permission-mode` or `--dangerously-skip-permissions`. |
 | `claude_model` | `--model` for those tabs: `default` (no flag), an alias `claude --help` documents (`fable`, `opus`, `sonnet`) or a full model name. Not added when `argv` already passes `--model`. |
+| `topics` | Telegram: `tab` (default) gives every tab a forum topic of its own, `<space> · <tab>`; `space` gives every space one topic with its tabs inside. Changing it restarts the adapter, which makes the new topics first and then deletes the old ones (General and topics herdr-link didn't make are never touched). |
 | `folders` | where new spaces' default folders go (`<folders>/<name>`) and where the `/space` folder picker starts (it never goes above it): `~` (default) or a folder inside it. |
 
 A Claude tab is an agent whose program (or template) is `claude`. `/mode` in a
@@ -127,7 +128,7 @@ The Telegram adapter's settings (`herdr-link telegram` finds both; env
 | key | |
 | --- | --- |
 | `owner` | your Telegram user ID: the only person the bot listens to |
-| `group` | the ID of your group (`-100…`): a supergroup with **Topics** on, where every herdr space becomes a topic and its tabs talk inside it |
+| `group` | the ID of your group (`-100…`): a supergroup with **Topics** on, where every herdr tab becomes a topic (or every space, with `topics = "space"` in `[settings]`) |
 
 ```toml
 [adapters.telegram]

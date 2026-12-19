@@ -10,6 +10,24 @@ change the config or the chat protocol). Where it's heading:
 
 ### Added
 
+- Telegram: a topic per tab again, now the default (setting `topics`, in
+  `/settings` as **Telegram topics**: `tab` or `space`). A tab's topic is
+  named `space · ✳️tab` and renamed with it; everything written in it goes to
+  that tab (voice notes, files, `//` passthrough, `/screen`, `/mode`, the
+  acknowledgement), and its status, progress, replies and desk prompts come
+  back there. `/tab new [name] [task]` in a tab's topic opens a sibling tab in
+  the same space with its own topic; `/tabs` lists the space's tabs with
+  links; `/tab close` or closing the topic closes the tab, and its topic stays
+  closed for a week (the archive). A task written in General, `/tab new` in
+  General, or a topic the owner creates asks which space with buttons, then
+  opens a tab there. Switching the setting restarts the adapter, which makes
+  the new topics first and then deletes the old ones (`deleteForumTopic`,
+  never General or a topic it didn't make); the first start after this
+  upgrade moves an existing group to a topic per tab the same way. Protocol:
+  `room.ensure` may answer a new id, and the bridge deletes the replaced room
+  once its threads have moved (kept in the store as `retired` until then);
+  `thread.deleted` takes `archive` (closed from the chat, thread kept).
+
 - Voice notes: a Telegram voice message or round video note in a tab's topic
   is transcribed (OpenAI `gpt-4o-transcribe`, any language), shown as a
   silent `🎙` reply, and typed into the agent as text under a short note that
