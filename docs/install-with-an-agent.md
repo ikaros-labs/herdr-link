@@ -1,5 +1,9 @@
 # Install with an agent
 
+> **Telegram:** use [INSTALL.md](https://github.com/ikaros-labs/herdr-link/blob/main/INSTALL.md)
+> instead: one non-interactive command (`herdr-link setup`), no sudo. This
+> page is the Discord path (and the older manual Telegram one).
+
 Let the coding agent you already use set herdr-link up. Tell it:
 
 ```
@@ -64,7 +68,7 @@ command -v herdr-app  # the herdr app
 ### 2. Install the package
 
 ```sh
-npm install -g @thl-ai/herdr-link
+npm install -g @ikaros-labs/herdr-link
 herdr-link --version
 ```
 
@@ -121,7 +125,7 @@ agent hooks and the background service. Then go to step 5.
    admin) and prints an `[adapters.telegram]` section with the group and
    owner ids. If it reports a problem, give the owner the fix it names.
 4. Write `~/.config/herdr-link/config.toml`: start from the example in the
-   package (`"$(npm root -g)/@thl-ai/herdr-link/config.example.toml"`),
+   package (`"$(npm root -g)/@ikaros-labs/herdr-link/config.example.toml"`),
    replace the `[adapters.discord]` section with the printed Telegram
    section, and keep only the agents that are on PATH (`claude`, `grok`; the
    `shell` agent always stays). If the owner already has a config (Discord),

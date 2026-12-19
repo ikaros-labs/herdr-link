@@ -1,11 +1,10 @@
 /** The `herdr-link` command. */
-import { readFileSync } from "node:fs"
-import { join } from "node:path"
 import { doctor } from "./doctor.ts"
 import * as Hooks from "./hooks.ts"
 import { init } from "./init.ts"
+import * as Install from "./install.ts"
 import * as Mod from "./mod.ts"
-import { packageRoot } from "./paths.ts"
+import { version } from "./paths.ts"
 import { ok } from "./prompt.ts"
 import * as Service from "./service.ts"
 import * as Settings from "./settings.ts"
@@ -13,7 +12,11 @@ import { telegram } from "./telegram.ts"
 
 const usage = `herdr-link: your herdr agents in a chat app
 
-  herdr-link init                 set it up (bot, config, hooks, service)
+  herdr-link setup [--json] [--dry-run] [--group <id>] [--owner <id>] [--machine <name>]
+                   [--token-stdin] [--openai-key-env <NAME>] [--from <tarball|spec>]
+                                  install for Telegram, no sudo (see INSTALL.md)
+  herdr-link upgrade [--to <spec>] | rollback | uninstall [--purge]
+  herdr-link init                 set it up for Discord (bot, config, hooks, service)
   herdr-link doctor [--fix]       check every piece; --fix repairs what it can
   herdr-link status [--json]      is it running, which chat apps are connected
   herdr-link desk [on | off]      at the computer (no pushes) or away (pushes)
@@ -36,6 +39,18 @@ const main = async () => {
     }
     case "init":
       return init()
+    case "setup":
+      process.exitCode = await Install.setup([sub, ...rest].filter((a) => a !== undefined))
+      return
+    case "upgrade":
+      process.exitCode = Install.upgrade([sub, ...rest].filter((a) => a !== undefined))
+      return
+    case "rollback":
+      process.exitCode = Install.rollback([sub, ...rest].filter((a) => a !== undefined))
+      return
+    case "uninstall":
+      process.exitCode = Install.uninstall([sub, ...rest].filter((a) => a !== undefined))
+      return
     case "doctor": {
       const flags = [sub, ...rest]
       const left = await doctor({ fix: flags.includes("--fix"), yes: flags.includes("--yes") || flags.includes("-y") })
@@ -74,7 +89,7 @@ const main = async () => {
       return
     case "--version":
     case "-v":
-      return console.log(JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")).version)
+      return console.log(version)
   }
   console.log(usage)
   if (command !== "help" && command !== "--help" && command !== "-h") process.exitCode = 1

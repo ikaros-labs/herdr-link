@@ -4,6 +4,14 @@
 
 <h1 align="center">herdr-link</h1>
 
+> **Installing with a coding agent?** Point it at [INSTALL.md](INSTALL.md):
+> one command, no sudo, `npx -y @ikaros-labs/herdr-link@latest setup`.
+>
+> This is the [ikaros-labs](https://github.com/ikaros-labs/herdr-link) fork,
+> published as `@ikaros-labs/herdr-link`. herdr-link was created by THL-AI
+> ([`@thl-ai/herdr-link`](https://www.npmjs.com/package/@thl-ai/herdr-link),
+> [THL-AI/herdr-link](https://github.com/THL-AI/herdr-link)); thanks to them.
+
 Run your coding agents in [herdr](https://herdr.dev) on your computer, steer
 them from your phone, in the chat app you already use.
 
@@ -58,22 +66,31 @@ program can be an agent. See [agents](docs/agents.md).
 
 ## Install
 
-On **macOS or Linux**, with Node 24:
+On **macOS or Linux**, with Node 24, for **Telegram** (no sudo; everything
+goes under your home folder):
 
 ```sh
-npm install -g @thl-ai/herdr-link
+npx -y @ikaros-labs/herdr-link@latest setup
+```
+
+It asks for the bot token (hidden), tells you the Telegram clicks still
+missing, installs a pinned copy, the hook and the service, and posts in your
+group once it's connected. Later: `herdr-link upgrade`, `herdr-link rollback`,
+`herdr-link uninstall`. Or tell your coding agent: *"Install herdr-link on this
+machine following INSTALL.md in https://github.com/ikaros-labs/herdr-link"*
+([INSTALL.md](INSTALL.md) is written for it).
+
+For **Discord**, with Node 24 from fnm or nvm (no sudo):
+
+```sh
+npm install -g @ikaros-labs/herdr-link
 herdr-link init
 ```
 
-Or let your coding agent do it. Tell it:
-
-```
-Read https://thl-ai.github.io/herdr-link/install.md and install herdr-link for me.
-```
-
-It checks your computer, installs what's missing (asking first) and walks you
-through the bot; the token never goes through the agent. What it follows:
-[install with an agent](docs/install-with-an-agent.md).
+A coding agent can do the Discord setup too, following
+[install with an agent](docs/install-with-an-agent.md): it checks your
+computer, installs what's missing (asking first) and walks you through the
+bot; the token never goes through the agent.
 
 `herdr-link init` walks you through the rest and only asks what it cannot find
 out: it checks herdr, takes your bot token (and tells you how to make one),

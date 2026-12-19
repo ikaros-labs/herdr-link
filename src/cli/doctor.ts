@@ -113,7 +113,9 @@ const checkSystem = async (): Promise<Group> => {
     }))
   }
 
+  const coreLayout = existsSync(configFile) && /^\s*layout\s*=\s*"core"/m.test(readFileSync(configFile, "utf8"))
   if (Probe.onPath("herdr-app")) findings.push(okay("herdr-app"))
+  else if (coreLayout) findings.push(okay("no herdr-app: not needed (layout = \"core\")"))
   else {
     findings.push(warn(
       "herdr-app is not installed: new tabs from the chat and /space new need it",

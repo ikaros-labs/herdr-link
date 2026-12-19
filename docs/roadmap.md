@@ -13,7 +13,7 @@ Where herdr-link is going, and what has to be true before it is called 1.0.
   to change.
 - **The CLI stays put.** `init`, `doctor`, `run`, `service`, `hooks`: same
   commands, same flags.
-- **Updating is boring.** `npm install -g @thl-ai/herdr-link@latest` and a
+- **Updating is boring.** `herdr-link upgrade` (or `npm install -g @ikaros-labs/herdr-link@latest`) and a
   restart, never a lost thread or a duplicated room.
 - **It is proven, not just tested:** every behaviour in the docs has been
   used for real, on macOS and Linux, with more than one chat app.

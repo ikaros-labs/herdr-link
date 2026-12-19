@@ -1,15 +1,15 @@
 {
-  "name": "@thl-ai/herdr-link",
-  "version": "0.6.5",
+  "name": "@ikaros-labs/herdr-link",
+  "version": "0.7.0",
   "description": "Steer the coding agents running in herdr from Discord, Telegram or any chat app, through adapters",
   "license": "MIT",
   "type": "module",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/THL-AI/herdr-link.git"
+    "url": "git+https://github.com/ikaros-labs/herdr-link.git"
   },
-  "homepage": "https://thl-ai.github.io/herdr-link/",
-  "bugs": "https://github.com/THL-AI/herdr-link/issues",
+  "homepage": "https://github.com/ikaros-labs/herdr-link#readme",
+  "bugs": "https://github.com/ikaros-labs/herdr-link/issues",
   "keywords": [
     "herdr",
     "discord",
@@ -36,6 +36,7 @@
     "schema",
     "config.example.toml",
     "README.md",
+    "INSTALL.md",
     "CHANGELOG.md",
     "LICENSE"
   ],

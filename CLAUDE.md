@@ -16,11 +16,21 @@ pnpm schema           # regenerate schema/chat.openrpc.json (a test checks it)
 pnpm start            # the bridge in the foreground (= herdr-link run)
 ```
 
-The `herdr-link` CLI (`src/cli/`): `init` (setup wizard: token, intent, owner
+The `herdr-link` CLI (`src/cli/`): `setup` (`install.ts`, Telegram, for
+agents and people, no sudo: `npx -y @ikaros-labs/herdr-link@latest setup`
+pins a copy into `~/.local/share/herdr-link/<version>` with `current` /
+`previous` links and shims in `~/.local/bin`, checks the bot / group / owner
+and stops with the owner's Telegram steps, writes `.env` and merges
+`config.toml` (`setKey`, comments kept), hook through `current`, service with
+absolute paths, `HC_SOCKET`, `NODE_OPTIONS` ipv4first, linger tried without
+sudo; waits for the login in `status.json`, runs the pinned `doctor`, posts in
+the group; `--json`, `--dry-run`, exit codes in `INSTALL.md`), `upgrade` /
+`rollback` (pin or pick a version, then run that version's `setup`),
+`uninstall [--purge]`, `init` (setup wizard: token, intent, owner
 and guild found through the Discord API, agents on PATH, config + `.env`,
 hooks, service; Discord only), `telegram` (reads the bot's recent updates:
 groups with topics/admin checks and user ids, prints the config section),
-`status [--json]` (reads `status.json`), `desk on | off`, `adapter <name>
+`status [--json]` (reads `status.json`; the service, versions and last log lines), `desk on | off`, `adapter <name>
 on | off` / `adapter <name> dashboard on | off` (one line of the TOML, then a
 service restart), `mod install | uninstall` (the herdr-app bar),
 `doctor [--fix] [--yes]` (shows the herdr-core socket it found, or where it
@@ -37,8 +47,8 @@ the pnpm scripts `hooks:install`, `service:install`… call it.
 (date)`, and the release workflow refuses a tag without its section and uses
 it as the GitHub release notes. It is also a page of the site.
 
-Published to npm as `@thl-ai/herdr-link` (`herdr-link` is taken by an
-unrelated package) by `.github/workflows/release.yml` on a `v*` tag matching
+Published to npm as `@ikaros-labs/herdr-link` (this fork; upstream is
+`@thl-ai/herdr-link`, and `herdr-link` is taken by an unrelated package) by `.github/workflows/release.yml` on a `v*` tag matching
 `package.json`, through npm trusted publishing (OIDC from GitHub Actions; no
 npm token, provenance included). The package ships JavaScript compiled
 into `dist/` (`pnpm build`, `tsconfig.build.json`, run by `prepack`; imports

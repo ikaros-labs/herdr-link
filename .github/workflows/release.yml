@@ -1,6 +1,9 @@
 name: Release
 
-# Push a tag like v0.2.0 (matching package.json) to publish @thl-ai/herdr-link to npm.
+# Push a tag like v0.7.0 (matching package.json) to publish @ikaros-labs/herdr-link
+# to npm. No npm token: npm trusted publishing (OIDC) for the repository
+# ikaros-labs/herdr-link and this workflow file (release.yml), set up once at
+# npmjs.com → the package → Settings → Trusted publishing.
 on:
   push:
     tags: ["v*"]
@@ -11,6 +14,7 @@ permissions:
 
 jobs:
   publish:
+    name: Publish @ikaros-labs/herdr-link
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5

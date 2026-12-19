@@ -26,14 +26,24 @@ interface Group {
 }
 
 const isOurs = (hook: Hook) => markers.some((marker) => String(hook.command ?? "").includes(marker))
-const entry = () => ({ hooks: [{ type: "command", command: `node '${hookFile}'`, timeout: 10 }] })
+const entry = (hook: string) => ({ hooks: [{ type: "command", command: `node '${hook}'`, timeout: 10 }] })
 
 const withoutOurs = (groups: ReadonlyArray<Group> = []) =>
   groups.map((group) => ({ ...group, hooks: (group.hooks ?? []).filter((hook) => !isOurs(hook)) }))
     .filter((group) => group.hooks.length > 0)
 
-export const install = (remove = false): Array<string> => {
+/**
+ * `hook`: the hook script to run (default: this install's). `create`: write a
+ * Claude Code settings file when there is none yet (Claude installed, never
+ * configured), instead of skipping it.
+ */
+export const install = (remove = false, options: { readonly hook?: string; readonly create?: boolean } = {}): Array<string> => {
+  const hook = options.hook ?? hookFile
   const done: Array<string> = []
+  if (!remove && options.create === true && !existsSync(claudeSettings)) {
+    mkdirSync(dirname(claudeSettings), { recursive: true })
+    writeFileSync(claudeSettings, "{}\n")
+  }
   if (existsSync(claudeSettings)) {
     const settings = JSON.parse(readFileSync(claudeSettings, "utf8"))
     const backup = `${claudeSettings}.before-herdr-link`
@@ -41,7 +51,7 @@ export const install = (remove = false): Array<string> => {
     settings.hooks ??= {}
     for (const event of claudeEvents) {
       const groups: Array<unknown> = withoutOurs(settings.hooks[event])
-      if (!remove) groups.push(entry())
+      if (!remove) groups.push(entry(hook))
       if (groups.length === 0) delete settings.hooks[event]
       else settings.hooks[event] = groups
     }
@@ -54,14 +64,14 @@ export const install = (remove = false): Array<string> => {
     done.push(`Grok: removed ${grokHooks}`)
   } else if (existsSync(grokDir)) {
     mkdirSync(dirname(grokHooks), { recursive: true })
-    writeFileSync(grokHooks, `${JSON.stringify({ hooks: Object.fromEntries(events.map((e) => [e, [entry()]])) }, null, 2)}\n`)
+    writeFileSync(grokHooks, `${JSON.stringify({ hooks: Object.fromEntries(events.map((e) => [e, [entry(hook)]])) }, null, 2)}\n`)
     done.push(`Grok: ${grokHooks}`)
   }
   return done
 }
 
 /** Which agents have the hook, pointing at this install. */
-export const status = () => {
+export const status = (hook = hookFile) => {
   const claude = existsSync(claudeSettings)
     ? (() => {
       const settings = JSON.parse(readFileSync(claudeSettings, "utf8"))
@@ -72,7 +82,7 @@ export const status = () => {
       const everyEvent = claudeEvents.every((event) =>
         ((settings.hooks?.[event] ?? []) as ReadonlyArray<Group>).some((g) => (g.hooks ?? []).some(isOurs))
       )
-      return everyEvent && commands.every((c) => c.includes(hookFile)) ? "ok" : "stale"
+      return everyEvent && commands.every((c) => c.includes(hook)) ? "ok" : "stale"
     })()
     : "absent"
   const grok = !existsSync(grokDir)
@@ -81,7 +91,7 @@ export const status = () => {
     ? "missing"
     : (() => {
       const text = readFileSync(grokHooks, "utf8")
-      return text.includes(hookFile) && events.every((event) => text.includes(`"${event}"`))
+      return text.includes(hook) && events.every((event) => text.includes(`"${event}"`))
     })()
     ? "ok"
     : "stale"
