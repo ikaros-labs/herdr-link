@@ -89,7 +89,7 @@ The machine-readable reference is [`schema/chat.openrpc.json`](../schema/chat.op
 | `files` | attachments are neither sent nor received |
 | `maxText` | the bridge splits longer text into several messages |
 | `maxActions` | the most buttons the bridge puts under one message |
-| `archive` (optional) | (default true with rooms) false: a closed tab's thread is deleted at once instead of moving to the archive room, for threads that are not things of their own (Telegram's tabs inside a space's topic) |
+| `archive` (optional) | (default true with rooms) false: a closed tab's thread is deleted at once instead of moving to the archive room, for threads that are not things of their own (Telegram's tabs inside a space's topic). The archive is used only with the machine setting `closed = archive`; with `closed = delete` (the default) every closed tab's thread is deleted at once |
 | `status` (optional) | no `thread.status` notifications (chat apps don't need them: their messages say it) |
 
 ## Bridge → adapter

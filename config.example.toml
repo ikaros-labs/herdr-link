@@ -17,6 +17,7 @@
 # claude_model = "default" # --model of new Claude tabs: default, an alias (fable, opus, sonnet) or a full name
 # folders = "~"            # where new spaces' folders go and the folder picker starts (~ or inside it)
 # topics = "tab"           # Telegram: a topic per tab ("tab") or per space with its tabs inside ("space")
+# closed = "delete"        # a closed tab's thread/topic: "delete" at once, or "archive" (kept 7 days)
 
 # Voice notes typed into agents as text. Needs OPENAI_API_KEY in .env.
 # [transcription]

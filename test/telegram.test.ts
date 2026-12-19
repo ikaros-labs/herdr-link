@@ -173,6 +173,16 @@ describe("Topics (one topic per tab)", () => {
     assert.strictEqual(topics.spaces.get(room), "api")
   })
 
+  it("never lets the archive's cleanup reach General: the archive room has no topic, and General is not ours", () => {
+    // closed = delete: the bridge sends thread.delete for archived topics and room.delete for the
+    // archive room; both act only on isOwnTopic ids.
+    const topics = new Topics()
+    const archive = topics.newSpace("📦 archive")
+    assert.isTrue(isSpaceRoom(archive))
+    assert.isFalse(isOwnTopic(archive))
+    for (const general of ["1", "", "General"]) assert.isFalse(isOwnTopic(general))
+  })
+
   it("maps each topic to its tab, a space's open tabs, and keeps an archived one out", () => {
     const topics = new Topics()
     const api = topics.newSpace("api")

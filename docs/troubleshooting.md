@@ -41,7 +41,7 @@ with its agent's emoji (`✳️ …`), to skip the question.
 
 **New channel, but no new tab.**
 New tabs need the herdr app's window running (tabs live in the app). The
-channel must be in one of the bot's categories, not in `📦 archive` or your own.
+channel must be in one of the bot's categories, not in `📦 archive` (with `closed = archive`) or your own.
 
 **"another herdr-link is already running".**
 Only one bridge runs per user. Either the service is running (`herdr-link

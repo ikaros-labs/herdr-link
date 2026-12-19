@@ -111,6 +111,7 @@ emoji = "🐱"
 [settings]
 ack = "reaction"
 folders = "${spaces}"
+closed = "archive"
 `)
   bridge = spawn("node", [join(root, "bin/herdr-link.mjs"), "run", config], {
     env: {

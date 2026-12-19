@@ -14,8 +14,9 @@
  *   the thread. A turn without a hook reply still gets "✅ Done", and
  *   `blocked` gets "⚠️ Needs you". A reply's lines `[file: /path]` send
  *   those files, to adapters that take files (the others get the path).
- * - Closed in herdr: a tab's thread moves to the archive room and is deleted
- *   a week later; a closed space's room is deleted. Deleted by the owner on
+ * - Closed in herdr: a tab's thread is deleted at once (setting `closed =
+ *   delete`, the default), or moves to the archive room and is deleted a
+ *   week later (`archive`); a closed space's room is deleted. Deleted by the owner on
  *   the platform: the tab is closed in herdr (its terminals end).
  * - The direct conversation is the control room: a dashboard message edited
  *   as agents change, and quick tasks (pick a space, a new tab starts on it).
@@ -338,7 +339,8 @@ export const run = Effect.fnUntraced(function*(options: {
       if (capabilities === undefined) return
       // Without rooms, every tab is a top-level thread named after its space too.
       const withRooms = capabilities.rooms
-      const archives = withRooms && capabilities.archive !== false
+      // `closed = delete` (the default): a closed tab's thread goes at once, and the archive empties.
+      const archives = withRooms && capabilities.archive !== false && setting("closed") === "archive"
       const s = yield* loadStore
       const mine = s.state().adapters[adapter] ?? Store.emptyAdapter
       const rooms = { ...mine.rooms }
@@ -451,6 +453,13 @@ export const run = Effect.fnUntraced(function*(options: {
       }
 
       yield* sweepArchive(adapter, archive)
+      if (!archives && archive.room !== undefined && Object.keys(archive.threads).length === 0) {
+        // Nothing is archived any more: the (empty) archive room goes too.
+        if (yield* deleteRoom(archive.room, "the archive")) {
+          delete archive.room
+          yield* Effect.logInfo("deleted the empty archive room")
+        }
+      }
       yield* persist
       yield* Effect.logInfo(`${adapter}: synced ${spaces.length} spaces`)
     }).pipe(
@@ -458,11 +467,16 @@ export const run = Effect.fnUntraced(function*(options: {
       Effect.annotateLogs({ adapter })
     )
 
-  /** Deletes archived threads older than a week, and the oldest beyond the room's capacity. Mutates `archive`. */
+  /**
+   * Deletes archived threads older than a week, and the oldest beyond the
+   * room's capacity; all of them with `closed = delete`. Mutates `archive`.
+   */
   const sweepArchive = (adapter: string, archive: Store.Archive & { threads: Record<string, unknown> }) =>
     Effect.gen(function*() {
       const entries = Object.entries(archive.threads).sort(([, a], [, b]) => a.archivedAt - b.archivedAt)
-      const cutoff = (yield* Clock.currentTimeMillis) - Duration.toMillis(Duration.days(keepArchived))
+      const cutoff = setting("closed") === "delete"
+        ? Infinity
+        : (yield* Clock.currentTimeMillis) - Duration.toMillis(Duration.days(keepArchived))
       const overflow = Math.max(0, entries.length - maxArchived)
       for (const [index, [thread, entry]] of entries.entries()) {
         if (entry.archivedAt > cutoff && index >= overflow) continue
@@ -2061,7 +2075,13 @@ export const run = Effect.fnUntraced(function*(options: {
       case "settings.set":
         return setSetting(event.params).pipe(
           Effect.exit,
-          Effect.flatMap((exit) => Deferred.done(event.reply, exit))
+          Effect.flatMap((exit) => Deferred.done(event.reply, exit)),
+          // Switched to deleting closed tabs' threads: the archive empties now, not at the next sync.
+          Effect.andThen(
+            event.params.key === "closed"
+              ? Effect.forEach([...adapters.keys()], syncAdapter, { discard: true })
+              : Effect.void
+          )
         )
       case "space.create":
         if ((event.params.voice ?? []).length > 0) return createSpaceWithVoice(event.adapter, event.params, event.reply)

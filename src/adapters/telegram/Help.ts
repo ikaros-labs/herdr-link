@@ -68,7 +68,7 @@ export const helpText = (bridge: ReadonlyArray<CommandSpec>, where: "topic" | "e
     const tabs = [
       where === "topic" ? "**This topic is a tab**: everything you write here goes to its agent" : "**Every tab has its own topic** (`space · tab`): what you write there goes to its agent",
       ...topic,
-      "• /tab alone gives buttons; closing the topic closes the tab",
+      "• /tab alone gives buttons; closing the topic closes the tab, and its topic is deleted (`closed` in /settings: or archived 7 days)",
       "• `//exit`, `//help`: send the command to Claude instead of the bot",
       "• Buttons under a prompt (🔐 Allow / Allow always / Deny) answer the agent"
     ]
