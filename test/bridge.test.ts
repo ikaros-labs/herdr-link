@@ -14,7 +14,7 @@ import type { Terminal } from "../src/core/Methods.ts"
 import { ActionId, MessageId, RoomId, ThreadId } from "../src/protocol/Chat.ts"
 import { RpcError } from "../src/protocol/Peer.ts"
 import { createServer } from "node:http"
-import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -1007,7 +1007,8 @@ describe("new tabs from the platform and commands", () => {
    
 
       // No folder: ~/<name>, used if it exists, made if not; a word that is no path is the agent or the task.
-      const home = yield* Effect.sync(() => mkdtempSync(join(tmpdir(), "home-")))
+      // Real path: new spaces' folders come back with symlinks resolved (macOS's /var → /private/var).
+      const home = yield* Effect.sync(() => realpathSync(mkdtempSync(join(tmpdir(), "home-"))))
       const realHome = process.env.HOME
       process.env.HOME = home
       try {
