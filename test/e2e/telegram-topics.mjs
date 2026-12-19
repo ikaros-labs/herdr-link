@@ -5,7 +5,7 @@
 // topic calls the adapter makes). herdr-core is a private session (HC_SESSION, started fresh
 // here); the agent is `cat` with echo off, so its screen shows exactly what was typed.
 //
-//   1. /space new in General: a space whose first tab gets its own topic `e2e · 🐱cat`
+//   1. /space new in General: a space whose first tab gets its own topic `e2e · 🐱 cat`
 //   2. /tab new alpha … and /tab new beta … in that topic: two sibling tabs, each with a topic,
 //      their tasks typed into their own terminals
 //   3. a message in each tab's topic reaches that tab's terminal, and only it
@@ -132,14 +132,14 @@ closed = "archive"
   let since = await lastSeq()
   mkdirSync(join(spaces, "e2e"), { recursive: true })
   await say(`/space new e2e ${join(spaces, "e2e")} cat`)
-  const first = await topicNamed("e2e · 🐱cat")
+  const first = await topicNamed("e2e · 🐱 cat")
   log(`/space new e2e → topic "${first.name}" (${first.message_thread_id})`)
 
   // 2. Two sibling tabs from the first tab's topic, with tasks.
   await say("/tab new alpha task-for-alpha", first.message_thread_id)
-  const alpha = await topicNamed("e2e · 🐱alpha")
+  const alpha = await topicNamed("e2e · 🐱 alpha")
   await say("/tab new beta task-for-beta", first.message_thread_id)
-  const beta = await topicNamed("e2e · 🐱beta")
+  const beta = await topicNamed("e2e · 🐱 beta")
   log(`/tab new ×2 → topics "${alpha.name}" (${alpha.message_thread_id}), "${beta.name}" (${beta.message_thread_id})`)
   const alphaTerminal = await terminalShowing("task-for-alpha")
   const betaTerminal = await terminalShowing("task-for-beta")
@@ -197,8 +197,8 @@ closed = "archive"
   before = restarts()
   await switchTo("One per tab")
   await until("the adapter to restart", () => restarts() > before)
-  const alpha2 = await topicNamed("e2e · 🐱alpha")
-  await topicNamed("e2e · 🐱cat")
+  const alpha2 = await topicNamed("e2e · 🐱 alpha")
+  await topicNamed("e2e · 🐱 cat")
   await until("the space's topic deleted", async () => !(await topicsNow()).some((t) => t.message_thread_id === spaceTopic.message_thread_id))
   log(`→ tab: forum calls: ${(await forumCalls(since)).join(", ")}`)
   check(alpha2.message_thread_id !== alpha.message_thread_id, `topics = tab: new tab topics made, space topic ${spaceTopic.message_thread_id} deleted`)

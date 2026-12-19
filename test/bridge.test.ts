@@ -194,22 +194,22 @@ describe("Bridge", () => {
       const room = yield* take
       assert.deepStrictEqual(room, { method: "room.ensure", params: { name: "api" } })
       const t1 = yield* take
-      assert.strictEqual(t1.params.name, "✳️main")
+      assert.strictEqual(t1.params.name, "✳️ main")
       assert.strictEqual(t1.params.room, "room-api")
       const t2 = yield* take
-      assert.strictEqual(t2.params.name, "🐚Shell Tab")
+      assert.strictEqual(t2.params.name, "🐚 Shell Tab")
 
       yield* Effect.yieldNow
       const saved = docs.get(Store.docName)?.value as Store.State
       assert.deepStrictEqual(saved.adapters.discord, {
         rooms: { sp1: "room-api" },
-        threads: { tb1: { thread: "thread-✳️main", emoji: "✳️" }, tb2: { thread: "thread-🐚Shell Tab", emoji: "🐚" } }
+        threads: { tb1: { thread: "thread-✳️ main", emoji: "✳️" }, tb2: { thread: "thread-🐚 Shell Tab", emoji: "🐚" } }
       })
 
       // A layout change resyncs, reusing the stored ids.
       yield* Queue.offer(coreEvents, { _tag: "doc", seq: 2, name: "herdr-app", version: 2 })
       assert.strictEqual((yield* take).params.room, "room-api")
-      assert.strictEqual((yield* take).params.thread, "thread-✳️main")
+      assert.strictEqual((yield* take).params.thread, "thread-✳️ main")
       yield* take
     }))
 
@@ -238,6 +238,46 @@ describe("Bridge", () => {
       assert.strictEqual((yield* take).params.topic, "ram / 1 — " + process.env.HOME)
     }))
 
+  it.effect("names an unnamed tab after its terminal's title: one rename per window, a given name at once", () =>
+    Effect.gen(function*() {
+      const { docs, coreEvents, chatEvents, take, calls } = yield* setup
+      const tab = (name: string) => ({ id: "tb9", name, root: { type: "block", id: "p9", content: { terminal: "t9" } } })
+      const doc = (name: string) => ({ spaces: [{ id: "sp9", name: "tend", folder: "/p/tend", tabs: [tab(name)] }] })
+      docs.set("herdr-app", { value: doc(""), version: 1 })
+      yield* Queue.offer(coreEvents, { _tag: "snapshot", seq: 1, terminals: [terminal("t9", { template: "claude", title: "✳ Claude Code" })] })
+      yield* Queue.offer(chatEvents, { _tag: "adapter.connected", adapter: "telegram", info: { name: "t", version: "0" }, capabilities })
+      yield* take // room
+      assert.strictEqual((yield* take).params.name, "✳️ 1")
+      const quiet = Effect.gen(function*() {
+        for (let i = 0; i < 5; i++) yield* Effect.yieldNow
+        return (yield* Queue.clear(calls)).filter((c) => c.method === "thread.ensure").map((c) => c.params.name)
+      })
+      const title = (seq: number, text: string) => Queue.offer(coreEvents, { _tag: "title", seq, address: "t9", title: text })
+
+      // The thread was just made: its first real title renames it at once.
+      yield* title(2, "✳ Tend missing resource types")
+      assert.deepStrictEqual(yield* quiet, ["✳️ Tend missing resource types"])
+      // Spinner frames change the title, not the label.
+      yield* title(3, "⠂ Tend missing resource types")
+      assert.deepStrictEqual(yield* quiet, [])
+      // Another title inside the window waits; the latest goes when it ends.
+      yield* title(4, "✳ Second title")
+      yield* title(5, "✳ Third title")
+      assert.deepStrictEqual(yield* quiet, [])
+      yield* TestClock.adjust("9 minutes")
+      assert.deepStrictEqual(yield* quiet, [])
+      yield* TestClock.adjust("1 minute")
+      assert.deepStrictEqual(yield* quiet, ["✳️ Third title"])
+      // A name given in herdr goes at once, inside the window.
+      docs.set("herdr-app", { value: doc("api-fix"), version: 2 })
+      yield* Queue.offer(coreEvents, { _tag: "doc", seq: 6, name: "herdr-app", version: 2 })
+      assert.deepStrictEqual(yield* quiet, ["✳️ api-fix"])
+      // And a title no longer counts.
+      yield* title(7, "✳ Fourth title")
+      yield* TestClock.adjust("20 minutes")
+      assert.deepStrictEqual(yield* quiet, [])
+    }))
+
   it.effect("posts when an agent turns done or blocked, once per change", () =>
     Effect.gen(function*() {
       const { coreEvents, chatEvents, take, calls } = yield* setup
@@ -262,7 +302,7 @@ describe("Bridge", () => {
       const done = yield* take
       assert.deepStrictEqual(done, {
         method: "message.post",
-        params: { place: { kind: "thread", thread: "thread-✳️main" }, text: "✅ Done: tests pass" }
+        params: { place: { kind: "thread", thread: "thread-✳️ main" }, text: "✅ Done: tests pass" }
       })
       yield* TestClock.adjust("5 seconds")
       assert.strictEqual(yield* Queue.size(calls), 0)
@@ -311,7 +351,7 @@ describe("Bridge", () => {
       assert.isAbove(parts.length, 1)
       for (const part of parts) {
         const posted = yield* take
-        assert.strictEqual(posted.params.place.thread, "thread-✳️main")
+        assert.strictEqual(posted.params.place.thread, "thread-✳️ main")
         assert.strictEqual(posted.params.text, part)
       }
       yield* TestClock.adjust("5 seconds")
@@ -333,7 +373,7 @@ describe("Bridge", () => {
       yield* TestClock.adjust("30 seconds")
       const posted = yield* take
       assert.deepStrictEqual(posted.params, {
-        place: { kind: "thread", thread: "thread-✳️main" },
+        place: { kind: "thread", thread: "thread-✳️ main" },
         text: "⏳ working · 1 min\n› Reading the code."
       })
       yield* Queue.offer(hooks, { terminal: "t1", event: "PreToolUse", text: "Reading the code." }) // same note: nothing new
@@ -375,7 +415,7 @@ describe("Bridge", () => {
           attachments: []
         }
       })
-      yield* Queue.offer(chatEvents, received("thread-✳️main", "run the tests"))
+      yield* Queue.offer(chatEvents, received("thread-✳️ main", "run the tests"))
       assert.deepStrictEqual(yield* Queue.take(coreCalls), {
         method: "terminal.send",
         params: { terminal: "t1", text: "run the tests" }
@@ -384,7 +424,7 @@ describe("Bridge", () => {
       assert.strictEqual(seen.method, "react")
       assert.deepStrictEqual(seen.params.emoji, { kind: "unicode", value: "👀" })
 
-      yield* Queue.offer(chatEvents, received("thread-✳️main", "blocked"))
+      yield* Queue.offer(chatEvents, received("thread-✳️ main", "blocked"))
       yield* Queue.take(coreCalls)
       const refused = yield* take
       assert.strictEqual(refused.method, "message.post")
@@ -415,7 +455,7 @@ describe("permission prompts", () => {
   const pressed = (action: string): ChatEvent => ({
     _tag: "action.pressed",
     adapter: "discord",
-    params: { place: { kind: "thread", thread: ThreadId.make("thread-✳️main") }, message: MessageId.make("m1"), action: ActionId.make(action) }
+    params: { place: { kind: "thread", thread: ThreadId.make("thread-✳️ main") }, message: MessageId.make("m1"), action: ActionId.make(action) }
   })
 
   it.effect("shows Allow / Allow always / Deny and types the agent's keys", () =>
@@ -437,7 +477,7 @@ describe("permission prompts", () => {
       assert.deepStrictEqual(edited, {
         method: "message.edit",
         params: {
-          place: { kind: "thread", thread: "thread-✳️main" },
+          place: { kind: "thread", thread: "thread-✳️ main" },
           message: "m1",
           text: "🔐 Permission: approve Bash: pnpm test\n→ ✅ Allowed",
           actions: []
@@ -448,7 +488,7 @@ describe("permission prompts", () => {
       yield* Queue.offer(env.coreEvents, { _tag: "status", seq: 3, address: "t1", status: { state: "working" } })
       yield* Queue.offer(env.chatEvents, pressed("prompt:1:deny"))
       assert.deepStrictEqual((yield* env.take).params, {
-        place: { kind: "thread", thread: "thread-✳️main" },
+        place: { kind: "thread", thread: "thread-✳️ main" },
         message: "m1",
         actions: []
       })
@@ -482,7 +522,7 @@ describe("permission prompts", () => {
 })
 
 describe("question forms", () => {
-  const thread = { kind: "thread", thread: ThreadId.make("thread-✳️main") } as const
+  const thread = { kind: "thread", thread: ThreadId.make("thread-✳️ main") } as const
   const connect = (env: Effect.Success<typeof setup>) =>
     Effect.gen(function*() {
       yield* Queue.offer(env.coreEvents, { _tag: "snapshot", seq: 1, terminals: [terminal("t1", { template: "claude" })] })
@@ -1079,7 +1119,7 @@ describe("new tabs from the platform and commands", () => {
     Effect.gen(function*() {
       const env = yield* start
       yield* Queue.offer(env.chatEvents, created("✳️x", "someone-elses-category"))
-      yield* Queue.offer(env.chatEvents, created("✳️main", "room-api", "thread-✳️main"))
+      yield* Queue.offer(env.chatEvents, created("✳️ main", "room-api", "thread-✳️ main"))
       yield* Effect.yieldNow
       assert.strictEqual(yield* Queue.size(env.appCalls), 0)
       assert.strictEqual(yield* Queue.size(env.calls), 0)
@@ -1088,7 +1128,7 @@ describe("new tabs from the platform and commands", () => {
   it.effect("answers /screen, /status and /space new", () =>
     Effect.gen(function*() {
       const env = yield* start
-      const command = (command: string, args: Record<string, string> = {}, thread = "thread-✳️main") =>
+      const command = (command: string, args: Record<string, string> = {}, thread = "thread-✳️ main") =>
         Effect.gen(function*() {
           const reply = yield* Deferred.make<{ text: string }, any>()
           yield* Queue.offer(env.chatEvents, {
@@ -1202,12 +1242,12 @@ describe("adapters that drive herdr (protocol for programs)", () => {
       assert.deepStrictEqual(yield* env.take, { method: "room.ensure", params: { name: "SD-1234" } })
       assert.deepStrictEqual(yield* env.take, {
         method: "thread.ensure",
-        params: { room: "room-SD-1234", name: "✳️spec", topic: `SD-1234 / spec — ${process.env.HOME}/wt/sd1234` }
+        params: { room: "room-SD-1234", name: "✳️ spec", topic: `SD-1234 / spec — ${process.env.HOME}/wt/sd1234` }
       })
-      assert.deepStrictEqual(made, Result.succeed({ room: "room-SD-1234", thread: "thread-✳️spec" }))
+      assert.deepStrictEqual(made, Result.succeed({ room: "room-SD-1234", thread: "thread-✳️ spec" }))
       const saved = (env.docs.get(Store.docName)?.value as Store.State).adapters.pipe!
       assert.strictEqual(saved.rooms["sp-new"], "room-SD-1234")
-      assert.deepStrictEqual(saved.threads["tb-first"], { thread: "thread-✳️spec", emoji: "✳️" })
+      assert.deepStrictEqual(saved.threads["tb-first"], { thread: "thread-✳️ spec", emoji: "✳️" })
 
       const refused = yield* create({ name: "x", folder: "/x", agent: "nobody" })
       assert.isTrue(Result.isFailure(refused) && refused.failure.code === -32602)
@@ -1229,7 +1269,7 @@ describe("adapters that drive herdr (protocol for programs)", () => {
       // On connect: the current state of every agent in its threads.
       assert.deepStrictEqual(yield* env.take, {
         method: "thread.status",
-        params: { thread: "thread-✳️main", terminal: "t1", state: "idle" }
+        params: { thread: "thread-✳️ main", terminal: "t1", state: "idle" }
       })
       yield* Queue.offer(env.coreEvents, { _tag: "status", seq: 2, address: "t1", status: { state: "working", app: "claude-code" } })
       assert.deepStrictEqual((yield* env.take).params.state, "working")
@@ -1241,7 +1281,7 @@ describe("adapters that drive herdr (protocol for programs)", () => {
       })
       assert.deepStrictEqual(yield* env.take, {
         method: "thread.status",
-        params: { thread: "thread-✳️main", terminal: "t1", state: "blocked", kind: "auth", text: "Sign in" }
+        params: { thread: "thread-✳️ main", terminal: "t1", state: "blocked", kind: "auth", text: "Sign in" }
       })
       yield* env.take // "⚠️ Needs you" for the chat side
       yield* Queue.offer(env.coreEvents, { _tag: "removed", seq: 4, address: "t1" })
@@ -1390,7 +1430,7 @@ describe("split tabs", () => {
     yield* Effect.yieldNow
     return env
   })
-  const place = { kind: "thread" as const, thread: ThreadId.make("thread-✳️main") }
+  const place = { kind: "thread" as const, thread: ThreadId.make("thread-✳️ main") }
   const message = (text: string, replyTo?: string): ChatEvent => ({
     _tag: "message.received",
     adapter: "discord",
@@ -1466,7 +1506,7 @@ describe("attachments", () => {
         _tag: "message.received",
         adapter: "discord",
         params: {
-          place: { kind: "thread", thread: ThreadId.make("thread-✳️main") },
+          place: { kind: "thread", thread: ThreadId.make("thread-✳️ main") },
           message: MessageId.make("o1"),
           text: "",
           attachments: [{ name: "image.png", url, size: png.length, contentType: "image/png" }]
@@ -1492,7 +1532,7 @@ describe("attachments", () => {
         _tag: "message.received",
         adapter: "discord",
         params: {
-          place: { kind: "thread", thread: ThreadId.make("thread-✳️main") },
+          place: { kind: "thread", thread: ThreadId.make("thread-✳️ main") },
           message: MessageId.make("o1"),
           text: "look",
           attachments: [{ name: "big.mov", url: "http://127.0.0.1:9/never", size: 9 * 1024 * 1024 }]
@@ -1684,7 +1724,7 @@ describe("acknowledgement and the turn's progress message (ack setting)", () => 
         Queue.offer(env.chatEvents, {
           _tag: "message.received",
           adapter: "discord",
-          params: { place: { kind: "thread", thread: ThreadId.make("thread-✳️main") }, message: MessageId.make(message), text, attachments: [] }
+          params: { place: { kind: "thread", thread: ThreadId.make("thread-✳️ main") }, message: MessageId.make(message), text, attachments: [] }
         })
       return { ...env, say }
     })
@@ -1846,7 +1886,7 @@ describe("/mode", () => {
   const begin = (fake: ReturnType<typeof claude> | { screen: () => string; onKeys?: () => void }, shell = false) =>
     Effect.gen(function*() {
       const env = yield* setupWith({ screen: fake.screen, ...(fake.onKeys === undefined ? {} : { onKeys: fake.onKeys }) })
-      const thread = shell ? "thread-🐚main" : "thread-✳️main"
+      const thread = shell ? "thread-🐚 main" : "thread-✳️ main"
       yield* Queue.offer(env.coreEvents, {
         _tag: "snapshot",
         seq: 1,
@@ -1869,7 +1909,7 @@ describe("/mode", () => {
         Queue.offer(env.chatEvents, {
           _tag: "action.pressed",
           adapter: "discord",
-          params: { place: { kind: "thread", thread: ThreadId.make("thread-✳️main") }, message: MessageId.make("r1"), action: ActionId.make(action) }
+          params: { place: { kind: "thread", thread: ThreadId.make("thread-✳️ main") }, message: MessageId.make("r1"), action: ActionId.make(action) }
         })
       const keys = Effect.gen(function*() {
         const all = yield* Queue.clear(env.coreCalls)
@@ -1955,7 +1995,7 @@ describe("prompts typed at the computer (UserPromptSubmit)", () => {
         Queue.offer(env.chatEvents, {
           _tag: "message.received",
           adapter: "discord",
-          params: { place: { kind: "thread", thread: ThreadId.make("thread-✳️main") }, message: MessageId.make("m9"), text, attachments: [] }
+          params: { place: { kind: "thread", thread: ThreadId.make("thread-✳️ main") }, message: MessageId.make("m9"), text, attachments: [] }
         })
       return { ...env, prompt, say }
     })
@@ -1967,7 +2007,7 @@ describe("prompts typed at the computer (UserPromptSubmit)", () => {
       const posted = yield* env.take
       assert.deepStrictEqual([posted.method, posted.params.place, posted.params.text, posted.params.silent], [
         "message.post",
-        { kind: "thread", thread: "thread-✳️main" },
+        { kind: "thread", thread: "thread-✳️ main" },
         "**🖥 you** ·\n> fix the login\n> then run the tests",
         true
       ])
@@ -2015,7 +2055,7 @@ describe("voice notes", () => {
       )
   })
   const voice = (name: string) => ({ name, url: "http://files/x", size: 10, contentType: "audio/ogg", kind: "voice" as const })
-  const received = (attachments: ReadonlyArray<any>, text = "", thread = "thread-✳️main", id = "v1"): ChatEvent => ({
+  const received = (attachments: ReadonlyArray<any>, text = "", thread = "thread-✳️ main", id = "v1"): ChatEvent => ({
     _tag: "message.received",
     adapter: "discord",
     params: { place: { kind: "thread", thread: ThreadId.make(thread) }, message: MessageId.make(id), text, attachments }

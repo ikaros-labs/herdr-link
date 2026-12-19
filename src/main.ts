@@ -4,7 +4,7 @@
  */
 import { describe, resolveCoreSocket } from "./core/Socket.ts"
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
-import { Effect, Layer, Schedule, type Stream } from "effect"
+import { Duration, Effect, Layer, Schedule, type Stream } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import { readFileSync } from "node:fs"
 import * as Bridge from "./bridge/Bridge.ts"
@@ -89,6 +89,10 @@ const run = (hooks: Stream.Stream<Hooks.HookMessage>, configPath: string) => Eff
     dashboardEvery: "10 seconds",
     withoutDashboard: Object.entries(config.adapters).filter(([, section]) => section.dashboard === false).map(([name]) => name),
     progressEvery: "15 seconds",
+    // Tests shorten the rename window; ten minutes otherwise.
+    ...(process.env.HERDR_LINK_RENAME_WINDOW_MS === undefined
+      ? {}
+      : { renameEvery: Duration.millis(Number(process.env.HERDR_LINK_RENAME_WINDOW_MS)) }),
     atDesk: () => LocalState.atDesk(),
     ...(config.settings === undefined ? {} : { settings: config.settings }),
     // The key from the bridge's own environment (`.env`); adapters never see it.

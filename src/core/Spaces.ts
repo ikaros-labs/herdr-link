@@ -28,6 +28,8 @@ export interface Tab {
   readonly id: string
   /** Its own name, else its place (1, 2, ...) as herdr-app shows it. */
   readonly name: string
+  /** false: its name is its place; herdr-app shows its terminal's name or title. */
+  readonly named: boolean
   /** Terminal addresses in its panes, in layout order. */
   readonly terminals: ReadonlyArray<string>
 }
@@ -81,6 +83,7 @@ export const decode = (value: unknown) =>
           tabs: space.tabs.map((tab, index) => ({
             id: tab.id,
             name: tab.name === "" ? String(index + 1) : tab.name,
+            named: tab.name !== "",
             terminals: terminalsOf(tab.root)
           }))
         }))

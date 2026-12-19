@@ -60,8 +60,10 @@ first and walks you through the second.
 
 ### Telegram: the bot and the group
 
-Every herdr tab becomes a **topic** of one group of yours (named
-`space · ✳️tab`); your private chat with the bot is the control room. (Or one
+Every herdr tab becomes a **topic** of one group of yours, named
+`space · ✳️ label`: the tab's name given in herdr, else its terminal's title
+(Claude Code's session title, "Fix the login bug"), else its place. A title
+change renames the topic at most once every 10 minutes; your private chat with the bot is the control room. (Or one
 topic per space with its tabs inside: the `topics` setting, below.)
 
 1. Talk to [@BotFather](https://t.me/BotFather): `/newbot`, pick a name and a

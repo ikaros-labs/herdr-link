@@ -39,7 +39,7 @@ for anything else.
 | In herdr | In the chat (on Discord) |
 | --- | --- |
 | a space | a private room (a category only you and the bot see) |
-| a tab | a thread named with its agent's emoji (a channel `✳️main`) |
+| a tab | a thread named with its agent's emoji and what herdr-app shows for it: its name, else its terminal's title (a channel `✳️-fix-the-login-bug`) |
 | the agent replies | its reply in the thread |
 | the agent works on a long turn | one status message, edited live: time spent and its latest notes |
 | the agent finishes / needs you | "✅ Done" / "⚠️ Needs you" |

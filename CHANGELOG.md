@@ -8,6 +8,24 @@ change the config or the chat protocol). Where it's heading:
 
 ## Unreleased
 
+## 0.7.3 (2026-12-19)
+
+### Changed
+
+- Topics (Discord: channels) are named after what herdr-app shows for the
+  tab: a name given in herdr (the tab's, or its terminal's `--name`), else
+  the terminal's title (Claude Code's session title, its ✳ and spinner
+  glyphs taken off; "Claude Code", a shell or a path don't count), else its
+  place as before. `tend · ✳️2` becomes `tend · ✳️ Tend missing resource
+  types` (a space now follows the emoji). Topic names stop at Telegram's 128
+  characters with `…`.
+- A title change renames a topic at most once every 10 minutes (each rename
+  posts a line in the topic); the latest title follows when the window ends.
+  A name given in herdr applies at once. On the first start of 0.7.3,
+  existing topics are renamed once to the new names.
+- With a topic per space, `/tabs`, the tab buttons and each tab's posts use
+  the same labels; so does `/status`.
+
 ## 0.7.2 (2026-12-19)
 
 ### Changed
