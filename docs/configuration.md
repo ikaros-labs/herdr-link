@@ -84,6 +84,24 @@ ack = "reaction"
 claude_model = "opus"
 ```
 
+### `[transcription]`
+
+Voice notes (Telegram voice and round video notes) are transcribed and typed
+into the agent as text: see [agents](agents.md#voice-notes). The key is
+`OPENAI_API_KEY` in `.env`; only the bridge reads it, no adapter sees it.
+Without a key, a voice note is answered "⚠️ Couldn't transcribe" and nothing
+is typed. The section is optional:
+
+| key | |
+| --- | --- |
+| `provider` | `openai` (default; the only one). |
+| `model` | `gpt-4o-transcribe` (default), or another model of OpenAI's `/v1/audio/transcriptions`. |
+
+```toml
+[transcription]
+model = "gpt-4o-transcribe"
+```
+
 ### `[adapters.<name>]`
 
 One section per chat app. The bridge starts each as its own process.

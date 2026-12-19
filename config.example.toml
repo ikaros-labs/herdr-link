@@ -17,6 +17,11 @@
 # claude_model = "default" # --model of new Claude tabs: default, an alias (fable, opus, sonnet) or a full name
 # folders = "~"            # where new spaces' folders go and the folder picker starts (~ or inside it)
 
+# Voice notes typed into agents as text. Needs OPENAI_API_KEY in .env.
+# [transcription]
+# provider = "openai"
+# model = "gpt-4o-transcribe"
+
 [adapters.discord]
 command = ["herdr-link-discord"]   # argv of the adapter process
 env = ["DISCORD_TOKEN"]              # env vars the adapter may see (besides PATH, HOME, ...)

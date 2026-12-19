@@ -18,6 +18,8 @@ const defaultCallTimeout = Duration.seconds(30)
 
 /** How long an adapter waits for the core to answer a command. */
 const commandTimeout = Duration.minutes(1)
+/** `space.create` may transcribe voice notes first (up to a minute each). */
+const spaceTimeout = Duration.minutes(3)
 
 const restartSchedule = Schedule.min([Schedule.exponential("1 second"), Schedule.spaced("1 minute")]).pipe(
   Schedule.jittered,
@@ -48,7 +50,7 @@ export const make = Effect.fnUntraced(function*(options: {
         yield* Queue.offer(events, { _tag: tag, adapter, params, reply } as unknown as RequestEvent)
         return yield* Deferred.await(reply).pipe(
           Effect.timeoutOrElse({
-            duration: commandTimeout,
+            duration: tag === "space.create" ? spaceTimeout : commandTimeout,
             orElse: () => Effect.fail(new RpcError({ code: ErrorCode.InternalError, message: "the bridge did not answer" }))
           })
         )

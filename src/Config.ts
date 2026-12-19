@@ -73,6 +73,17 @@ export const Settings = Schema.Struct({
 })
 export type Settings = typeof Settings.Type
 
+/**
+ * Voice notes turned into text for the agents. The key comes from the
+ * environment (`OPENAI_API_KEY` in `.env`), never from this file; without
+ * it a voice note gets "Couldn't transcribe".
+ */
+export const Transcription = Schema.Struct({
+  provider: Schema.optionalKey(Schema.Literal("openai").annotate({ description: "Default `openai`." })),
+  model: Schema.optionalKey(Schema.NonEmptyString.annotate({ description: "Default `gpt-4o-transcribe`." }))
+})
+export type Transcription = typeof Transcription.Type
+
 export const Config = Schema.Struct({
   /**
    * This computer's name, added to room names ("api · laptop"). Set it when
@@ -86,6 +97,7 @@ export const Config = Schema.Struct({
    */
   layout: Schema.optionalKey(Schema.Literals(["auto", "core", "app"])),
   settings: Schema.optionalKey(Settings),
+  transcription: Schema.optionalKey(Transcription),
   adapters: Schema.Record(Name, AdapterSection),
   agents: Schema.optionalKey(Schema.Record(Name, Agent))
 })

@@ -95,7 +95,11 @@ export const Attachment = Schema.Struct({
   name: Schema.String,
   url: Schema.NonEmptyString.annotate({ description: "Where the bridge can download the file." }),
   size: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
-  contentType: Schema.optionalKey(Schema.String)
+  contentType: Schema.optionalKey(Schema.String),
+  kind: Schema.optionalKey(Schema.Literal("voice").annotate({
+    description: "`voice`: a recording of the owner speaking (a voice note, a video note). The bridge transcribes it " +
+      "and types the text instead of passing the file on."
+  }))
 }).annotate({ identifier: "Attachment" })
 export type Attachment = typeof Attachment.Type
 

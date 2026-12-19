@@ -137,6 +137,25 @@ Turn it off with `mirror = "off"` in [settings](configuration.md#settings) or
 `herdr-link hooks install` (or `herdr-link doctor --fix`) once, and restart
 Claude sessions that were already running.
 
+## Voice notes
+
+A voice note (Telegram: a voice message or a round video note) in a tab's
+thread is transcribed (OpenAI `gpt-4o-transcribe`, language detected, so
+mixed languages work; see [`[transcription]`](configuration.md#transcription)).
+The transcript is posted as a silent reply to it, `🎙 …`, and stays; the agent
+gets it instead of the file, after the caption if there is one:
+
+```
+[Voice message, auto-transcribed: may contain transcription errors. If a word looks wrong, go with the most likely meaning, or ask if it matters.]
+<transcript>
+```
+
+It goes where typed text would (the replied-to tab, else the last one). In a
+new topic or thread, it becomes the new tab's first task. If it can't be
+transcribed (no key, an API error, no answer in 60 s, no speech, over 25 MB),
+the reply says why and nothing is typed. Voice notes in the private chat are
+not transcribed.
+
 ## Files
 
 The owner's attachments reach the agent as lines `[file: /path]` (each file
