@@ -33,7 +33,8 @@ install a coding agent can do, without sudo. The commands keep their names
   bridge to log in and posts "✅ herdr-link is connected on <machine>" in the
   group. A hidden token prompt in a terminal, else `TELEGRAM_TOKEN` or
   `--token-stdin`; `--json` step results, `--dry-run`, documented exit codes.
-  Re-running it repairs and never duplicates anything.
+  It starts an installed but stopped herdr-core (`hc server start`), so the
+  service gets its socket. Re-running it repairs and never duplicates anything.
 - `herdr-link upgrade [--to <spec>]` (a new pinned version, the previous one
   kept), `herdr-link rollback`, `herdr-link uninstall [--purge]`.
 - `herdr-link status` also shows the service's state, the installed and
@@ -118,6 +119,8 @@ install a coding agent can do, without sudo. The commands keep their names
   same as the LaunchAgent's `EnvironmentVariables`. On Linux, setup turns on
   linger without sudo where allowed, and otherwise prints the command.
 - Published as `@ikaros-labs/herdr-link`.
+- `herdr-link doctor` no longer warns about a missing herdr-app with
+  `layout = "core"`, which doesn't need it.
 - Your message to an agent is acknowledged with a silent "⏳ on it…" reply
   instead of 👀 (`ack = "message"`, the new default). It becomes the turn's
   progress message, edited as the turn goes, and is deleted when the turn

@@ -467,7 +467,24 @@ const setupFlags = {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
+export const setupUsage = `herdr-link setup: install herdr-link for Telegram, no sudo (INSTALL.md)
+
+  --json                    step results as one JSON object (exit codes in INSTALL.md)
+  --dry-run                 show what would change, change nothing
+  --token-stdin             read the bot token from stdin (else TELEGRAM_TOKEN, .env, or a hidden prompt)
+  --group <id>              the Telegram group (else found from the bot's updates or the config)
+  --owner <id>              your Telegram user id (likewise)
+  --machine <name>          this computer's name in the chat (default: the hostname)
+  --openai-key-env <NAME>   voice notes transcribed with the key in $NAME (OPENAI_API_KEY is used when set)
+  --from <tarball|spec>     what to pin (default: what npx ran, else @ikaros-labs/herdr-link@<this version>)
+  --node <path>             the Node 24 the service runs (default: this one)
+  --timeout <seconds>       how long to wait for the bridge to log in (default 90)`
+
 export const setup = async (args: ReadonlyArray<string>): Promise<number> => {
+  if (args.includes("--help") || args.includes("-h")) {
+    console.log(setupUsage)
+    return exitCodes.ok
+  }
   const json = args.includes("--json")
   const report = reporter(json)
   const interactive = process.stdin.isTTY === true && process.stdout.isTTY === true && !json
@@ -655,9 +672,18 @@ const setupSteps = async (report: Reporter, flags: Record<string, string | boole
     change("hook", true, `Claude Code${hookState.grok === "absent" ? "" : " and Grok"} (restart running agent sessions to pick it up)`)
   }
 
-  // 7. herdr-core (the bridge waits for it, so a missing one is a warning)
-  const core = await Probe.core()
-  if (core.ok) report.add({ step: "herdr-core", status: "ok", detail: `${core.version} at ${core.socket.path}` })
+  // 7. herdr-core (the bridge waits for it, so a missing one is a warning). Started
+  // here when installed, so the service gets its socket (the bridge looks once, at start).
+  let core = await Probe.core()
+  const started = !core.ok && Probe.onPath("hc") && !dry && run("hc", ["server", "start"]).ok
+  if (started) core = await Probe.core()
+  if (core.ok) {
+    report.add({
+      step: "herdr-core",
+      status: started ? "changed" : "ok",
+      detail: `${started ? "started (hc server start) " : ""}${core.version} at ${core.socket.path}`
+    })
+  }
   else {
     report.add({
       step: "herdr-core",

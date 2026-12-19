@@ -1,14 +1,14 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Effect } from "effect"
 import { execFile } from "node:child_process"
-import { existsSync, mkdtempSync, readdirSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs"
 import { createServer, type Server } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import * as Config from "../src/Config.ts"
 import { setKey } from "../src/cli/config.ts"
-import { mergeConfig, shim, stableNode } from "../src/cli/install.ts"
+import { mergeConfig, npxSource, shim, stableNode } from "../src/cli/install.ts"
 import { launchdPlist, nodeOptions, systemdUnit } from "../src/cli/service.ts"
 
 const target = {
@@ -107,6 +107,20 @@ describe("setup's Node and commands", () => {
     assert.strictEqual(stableNode("/home/me/.nvm/versions/node/v24.1.0/bin/node", (p) => p).manager, "nvm")
     assert.strictEqual(stableNode("/home/me/.volta/tools/image/node/24.1.0/bin/node", (p) => p).manager, "volta")
     assert.strictEqual(stableNode("/usr/local/bin/node", (p) => p).manager, undefined)
+  })
+
+  it("pins from the tarball npx ran, not from a registry spec", () => {
+    const cache = mkdtempSync(join(tmpdir(), "hl-npx-"))
+    const root = join(cache, "node_modules", "@ikaros-labs", "herdr-link")
+    mkdirSync(root, { recursive: true })
+    writeFileSync(join(cache, "x.tgz"), "")
+    const manifest = (spec: string) =>
+      writeFileSync(join(cache, "package.json"), JSON.stringify({ dependencies: { "@ikaros-labs/herdr-link": spec }, _npx: { packages: [spec] } }))
+    manifest("file:x.tgz")
+    assert.strictEqual(npxSource(root), join(cache, "x.tgz"))
+    manifest("^0.7.0")
+    assert.strictEqual(npxSource(root), undefined)
+    assert.strictEqual(npxSource(join(tmpdir(), "nowhere", "node_modules", "@ikaros-labs", "herdr-link")), undefined)
   })
 
   it("a shim runs the current install with that Node", () => {

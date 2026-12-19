@@ -63,11 +63,25 @@ reply hook and the user service, waits for the bridge to log in and posts
 "✅ herdr-link is connected on <machine>" in the group. Re-running it is safe:
 it repairs and never adds anything twice.
 
+**From a tarball** (an unpublished build, a test): `npx -y
+--package=/path/to/ikaros-labs-herdr-link-<version>.tgz herdr-link setup
+--json`. (`npx -y /path/to.tgz` runs the path as a program and fails with
+"Permission denied".) Setup pins the copy from that same tarball. From any
+other copy (a checkout, a manual `npm install`), add `--from <tarball|spec>`:
+without it setup pins `@ikaros-labs/herdr-link@<its version>` from npm.
+
 Useful flags: `--dry-run` (show the plan, change nothing), `--machine <name>`
 (this computer's name in the chat; default: the hostname), `--group <id>` /
 `--owner <id>` (when setup says it can't choose), `--token-stdin`,
 `--openai-key-env <NAME>` (voice notes transcribed; `OPENAI_API_KEY` is used
-when set), `--timeout <s>` (wait for the login, default 90).
+when set), `--timeout <s>` (wait for the login, default 90), `--from
+<tarball|spec>` (what to pin), `--node <path>` (another Node 24 for the
+service).
+
+`TELEGRAM_API_BASE` in the environment points setup and the bridge at another
+Bot API server (a local fake one in tests) and is saved to `.env`. It is
+never needed with real Telegram: if it is set and nobody told you why, stop
+and ask the owner (the token would go to that server).
 
 `--json` prints one object: `{ok, code, version, steps: [{step, status,
 detail, fix?}]}`, `status` one of `ok`, `changed`, `planned`, `warn`, `fail`.
@@ -87,7 +101,7 @@ A `warn` step lists what to tell the owner (e.g. linger, below); the last
 | 6 | Node < 24, or not Linux/macOS | Install Node 24 (section 1) |
 | 7 | `npm install` of the pinned copy failed | Check network / npm registry, run again |
 | 8 | The service didn't start or the bridge didn't log in | `herdr-link status` shows log lines; on Linux run from a login session (`systemctl --user` needs one) |
-| 9 | Running, but `herdr-link doctor` reports problems (often herdr-core not running) | Fix each ✗ (`hc server start`…), then `herdr-link doctor` |
+| 9 | Running, but `herdr-link doctor` reports problems | Fix each ✗ it lists, then run setup again (it restarts the service) |
 
 **Linux, after logout:** without "linger" the service stops when the owner
 logs out. Setup tries `loginctl enable-linger` itself; when that's refused it
