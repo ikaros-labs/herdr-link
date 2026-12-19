@@ -8,6 +8,16 @@ change the config or the chat protocol). Where it's heading:
 
 ## Unreleased
 
+## 0.7.1 (2026-12-19)
+
+### Fixed
+
+- `herdr-link setup` no longer names the machine after the hostname. The
+  bridge adds `machine` to every topic and the archive name (`api · box`),
+  which is noise with one computer. Setup now writes it only with `--machine
+  <name>` (several machines in one group) and keeps one already in the
+  config. The "connected" message still shows the hostname.
+
 ## 0.7.0 (2026-12-19)
 
 The first release of the fork, published as **`@ikaros-labs/herdr-link`**

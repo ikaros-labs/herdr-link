@@ -156,8 +156,10 @@ Step by step: [getting started](docs/getting-started.md#telegram-the-bot-and-the
 - **Separate computers, each with its own herdr:** run herdr-link on each,
   **with its own bot** (`herdr-link init` sets one up). Two copies sharing one
   bot would both answer your private chat and the commands. Answer yes when
-  `init` asks about other computers: it sets `machine` in the config, so each
-  computer's rooms read `api · laptop`, `api · desktop`.
+  `init` asks about other computers (with Telegram, run `setup --machine
+  <name>` for several machines in one group): it sets `machine` in the config,
+  so each computer's rooms read `api · laptop`, `api · desktop`. With one
+  computer, leave it unset and the names stay plain.
 
 ## Split tabs
 

@@ -60,7 +60,7 @@ It checks the bot, the group and the owner, pins a copy into
 `~/.local/share/herdr-link/<version>` with commands in `~/.local/bin`, writes
 `~/.config/herdr-link/.env` (0600) and `config.toml`, installs the Claude Code
 reply hook and the user service, waits for the bridge to log in and posts
-"✅ herdr-link is connected on <machine>" in the group. Re-running it is safe:
+"✅ herdr-link is connected on <machine or hostname>" in the group. Re-running it is safe:
 it repairs and never adds anything twice.
 
 **From a tarball** (an unpublished build, a test): `npx -y
@@ -71,7 +71,8 @@ other copy (a checkout, a manual `npm install`), add `--from <tarball|spec>`:
 without it setup pins `@ikaros-labs/herdr-link@<its version>` from npm.
 
 Useful flags: `--dry-run` (show the plan, change nothing), `--machine <name>`
-(this computer's name in the chat; default: the hostname), `--group <id>` /
+(only for several machines in one group: this computer's name, added to its
+topic names; by default none is set, and one already in the config is kept), `--group <id>` /
 `--owner <id>` (when setup says it can't choose), `--token-stdin`,
 `--openai-key-env <NAME>` (voice notes transcribed; `OPENAI_API_KEY` is used
 when set), `--timeout <s>` (wait for the login, default 90), `--from
