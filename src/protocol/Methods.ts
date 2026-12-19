@@ -268,7 +268,11 @@ export const AdapterToBridge = {
       tab: Schema.optionalKey(Schema.NonEmptyString.annotate({
         description: "The first tab's name (with `agent`; default: the agent's name)."
       })),
-      task: Schema.optionalKey(Schema.String.annotate({ description: "The agent's first message." }))
+      task: Schema.optionalKey(Schema.String.annotate({ description: "The agent's first message." })),
+      voice: Schema.optionalKey(Schema.Array(Schema.Struct({ message: MessageId, attachment: Attachment })).annotate({
+        description: "Voice notes the owner sent with the request (`kind: voice`): transcribed and added to the task, " +
+          "each transcript posted in the first thread as a reply to its message."
+      }))
     }),
     Schema.Struct({
       room: Schema.optionalKey(RoomId),

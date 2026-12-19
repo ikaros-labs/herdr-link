@@ -10,6 +10,7 @@ import { readFileSync } from "node:fs"
 import * as Bridge from "./bridge/Bridge.ts"
 import * as Hooks from "./bridge/Hooks.ts"
 import * as LocalState from "./bridge/LocalState.ts"
+import * as Transcribe from "./bridge/Transcribe.ts"
 import * as Adapters from "./chat/Adapters.ts"
 import { Chat } from "./chat/Chat.ts"
 import * as HookInstall from "./cli/hooks.ts"
@@ -90,6 +91,11 @@ const run = (hooks: Stream.Stream<Hooks.HookMessage>, configPath: string) => Eff
     progressEvery: "15 seconds",
     atDesk: () => LocalState.atDesk(),
     ...(config.settings === undefined ? {} : { settings: config.settings }),
+    // The key from the bridge's own environment (`.env`); adapters never see it.
+    transcriber: Transcribe.openai({
+      apiKey: process.env.OPENAI_API_KEY,
+      ...(config.transcription?.model === undefined ? {} : { model: config.transcription.model })
+    }),
     app
   })
 })

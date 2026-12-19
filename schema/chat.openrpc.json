@@ -947,6 +947,30 @@
             "type": "string",
             "description": "The agent's first message."
           }
+        },
+        {
+          "name": "voice",
+          "required": false,
+          "schema": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "message": {
+                  "$ref": "#/components/schemas/MessageId"
+                },
+                "attachment": {
+                  "$ref": "#/components/schemas/Attachment"
+                }
+              },
+              "required": [
+                "message",
+                "attachment"
+              ],
+              "additionalProperties": true
+            },
+            "description": "Voice notes the owner sent with the request (`kind: voice`): transcribed and added to the task, each transcript posted in the first thread as a reply to its message."
+          }
         }
       ],
       "result": {
@@ -1350,6 +1374,13 @@
           },
           "contentType": {
             "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "voice"
+            ],
+            "description": "`voice`: a recording of the owner speaking (a voice note, a video note). The bridge transcribes it and types the text instead of passing the file on."
           }
         },
         "required": [

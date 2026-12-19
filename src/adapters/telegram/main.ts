@@ -191,6 +191,7 @@ interface TgMessage {
   readonly video?: FileRef
   readonly audio?: FileRef
   readonly voice?: FileRef
+  readonly video_note?: FileRef
   readonly animation?: FileRef
 }
 interface Update {
@@ -225,8 +226,8 @@ const topics = new Topics()
 
 /** A topic the owner made, while its space is being created: `room.ensure` takes it instead of making one. */
 let claimed: { readonly topic: string; readonly name: string } | undefined
-/** Topics the owner made, collecting their first messages until their space exists. */
-const newTopics = new Map<string, Array<string>>()
+/** Topics the owner made, collecting their first messages (and voice notes) until their space exists. */
+const newTopics = new Map<string, { readonly texts: Array<string>; readonly voice: Array<{ message: MessageId; attachment: Attachment }> }>()
 
 /**
  * Open wizards (`/space`, `/tab`), one per chat (a topic counts as its own
@@ -673,18 +674,25 @@ const stateIcon: Record<string, string> = { working: "⏳", done: "✅", blocked
 
 const attachments = (message: TgMessage) =>
   Effect.gen(function*() {
-    const found: Array<{ ref: FileRef; name: string }> = []
+    const found: Array<{ ref: FileRef; name: string; voice?: boolean }> = []
     const photo = message.photo?.at(-1) // the largest size
     if (photo !== undefined) found.push({ ref: photo, name: `photo-${message.message_id}.jpg` })
-    for (const [kind, ref] of [["document", message.document], ["video", message.video], ["audio", message.audio], ["voice", message.voice], ["animation", message.animation]] as const) {
+    for (const [kind, ref] of [["document", message.document], ["video", message.video], ["audio", message.audio], ["animation", message.animation]] as const) {
       if (ref !== undefined) found.push({ ref, name: ref.file_name ?? `${kind}-${message.message_id}` })
     }
+    // Recordings of the owner speaking: the bridge transcribes them.
+    if (message.voice !== undefined) {
+      found.push({ ref: { mime_type: "audio/ogg", ...message.voice }, name: `voice-${message.message_id}.ogg`, voice: true })
+    }
+    if (message.video_note !== undefined) {
+      found.push({ ref: { mime_type: "video/mp4", ...message.video_note }, name: `video_note-${message.message_id}.mp4`, voice: true })
+    }
     const out: Array<Attachment> = []
-    for (const { ref, name } of found) {
+    for (const { ref, name, voice } of found) {
       const size = ref.file_size ?? 0
       if (size > maxDownload) {
         // Too big for a bot to download; the bridge refuses it by size.
-        out.push({ name, url: "https://api.telegram.org/too-large", size })
+        out.push({ name, url: "https://api.telegram.org/too-large", size, ...(voice === true ? { kind: "voice" as const } : {}) })
         continue
       }
       const file = yield* telegram<{ file_path?: string }>("getFile", { file_id: ref.file_id })
@@ -693,7 +701,8 @@ const attachments = (message: TgMessage) =>
         name,
         url: `${apiBase}/file/bot${token}/${file.file_path}`,
         size,
-        ...(ref.mime_type === undefined ? {} : { contentType: ref.mime_type })
+        ...(ref.mime_type === undefined ? {} : { contentType: ref.mime_type }),
+        ...(voice === true ? { kind: "voice" as const } : {})
       })
     }
     return out
@@ -729,7 +738,7 @@ const run = Effect.gen(function*() {
 
   /** The owner made a topic: a new space named after it, with one agent tab; what they write meanwhile is its task. */
   const topicCreated = (s: Session, topic: string, name: string) =>
-    topics.rooms.has(topic) ? Effect.void : Effect.sync(() => newTopics.set(topic, [])).pipe(
+    topics.rooms.has(topic) ? Effect.void : Effect.sync(() => newTopics.set(topic, { texts: [], voice: [] })).pipe(
       // Registered before the next update is read, so the topic's first message waits for its space.
       Effect.andThen(makeSpace(s, topic, name).pipe(Effect.forkScoped)),
       Effect.asVoid
@@ -738,13 +747,16 @@ const run = Effect.gen(function*() {
   const makeSpace = (s: Session, topic: string, name: string) =>
     Effect.gen(function*() {
       yield* Effect.sleep(newTopicGrace)
-      const task = (newTopics.get(topic) ?? []).join("\n\n").trim()
+      const early = newTopics.get(topic)
+      const task = (early?.texts ?? []).join("\n\n").trim()
+      const voice = early?.voice ?? []
       const agent = s.agents[0]
       claimed = { topic, name }
       const made = yield* peer.request("space.create", {
         name,
         ...(agent === undefined ? {} : { agent: agent.name }),
-        ...(agent === undefined || task === "" ? {} : { task })
+        ...(agent === undefined || task === "" ? {} : { task }),
+        ...(agent === undefined || voice.length === 0 ? {} : { voice })
       }).pipe(Effect.result)
       claimed = undefined
       newTopics.delete(topic)
@@ -1190,7 +1202,15 @@ const run = Effect.gen(function*() {
       const early = where.kind === "topic" ? newTopics.get(where.topic) : undefined
       if (early !== undefined && !isCommand) {
         // The topic's space is not made yet: this becomes its agent's first task.
-        if (text.trim() !== "") early.push(text)
+        if (text.trim() !== "") early.texts.push(text)
+        if (message.voice !== undefined || message.video_note !== undefined) {
+          const found = yield* attachments(message).pipe(
+            Effect.catch((error) => Effect.logWarning(`cannot fetch a voice note: ${error.message}`).pipe(Effect.as([] as Array<Attachment>)))
+          )
+          for (const attachment of found.filter((a) => a.kind === "voice")) {
+            early.voice.push({ message: MessageId.make(String(message.message_id)), attachment })
+          }
+        }
         return yield* seen()
       }
       if (own !== undefined) {

@@ -10,6 +10,15 @@ change the config or the chat protocol). Where it's heading:
 
 ### Added
 
+- Voice notes: a Telegram voice message or round video note in a tab's topic
+  is transcribed (OpenAI `gpt-4o-transcribe`, any language), shown as a
+  silent `🎙` reply, and typed into the agent as text under a short note that
+  it was auto-transcribed, instead of a file the agent can't listen to. One
+  in a new topic becomes the new tab's first task. Without `OPENAI_API_KEY`
+  in `.env`, or when it fails, the reply says why and nothing is typed. New
+  optional `[transcription]` section; protocol: `Attachment.kind: "voice"`,
+  `space.create`'s `voice` ([agents](docs/agents.md#voice-notes)).
+
 - `/mode` in a tab: the tab's Claude permission mode, read from Claude
   Code's footer, with **Bypass**, **Accept edits**, **Manual** and **Plan**
   buttons (`/mode manual` switches straight away). A switch presses shift+tab

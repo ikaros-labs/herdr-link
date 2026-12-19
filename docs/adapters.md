@@ -136,12 +136,14 @@ Report only what **the owner** did. Notifications are handled in order.
 | `thread.deleted` | notification | `thread` |
 | `room.deleted` | notification | `room` |
 | `command.invoked` | **request** | `place`, `command`, `args` → result `{"text": "…", "actions?": […]}`: show it as the reply, with `actions` as buttons (a press comes back as `action.pressed`) |
-| `space.create` | **request** | `name`, `folder`, `agent?`, `tab?`, `task?` → result `{"room?", "thread?"}` |
+| `space.create` | **request** | `name`, `folder`, `agent?`, `tab?`, `task?`, `voice?` → result `{"room?", "thread?"}` |
 | `settings.get` | **request** | none → result `{"settings": [Setting…]}` |
 | `settings.set` | **request** | `key`, `value?` (none: back to the config's) → result `{"settings": [Setting…]}`, or `-32602` with the reason |
 
-- `attachments` are `{"name", "url", "size?", "contentType?"}`; the bridge
-  downloads `url` and puts the file beside the agent.
+- `attachments` are `{"name", "url", "size?", "contentType?", "kind?"}`; the
+  bridge downloads `url` and puts the file beside the agent. With `kind:
+  "voice"` (the owner speaking: a voice note) it transcribes the recording
+  instead, posts the transcript as a reply, and types the text.
 - Don't report threads you created or deleted yourself through
   `thread.ensure` / `thread.delete` (watch out for platforms that announce a
   new channel before your API call returns). A thread the owner deletes closes
@@ -156,7 +158,9 @@ Report only what **the owner** did. Notifications are handled in order.
   Don't report your own `room.delete`.
 - `space.create` makes a herdr space in `folder` (`~` allowed), with a first
   tab running `agent` on `task` when given (`tab` names it; default: the
-  agent's name). The answer comes once the space exists: its `room` (if you
+  agent's name). `voice` (`[{"message", "attachment"}]`): voice notes sent
+  with it, transcribed into the task; each transcript is posted in the new
+  thread as a reply to its message. The answer comes once the space exists: its `room` (if you
   have rooms) and the first tab's `thread`, already made through your
   `room.ensure` / `thread.ensure`, so expect those calls before the result.
   Errors: `-32602` for an unknown agent, `-32603` when herdr refuses (the

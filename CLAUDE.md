@@ -162,6 +162,16 @@ adapters. Each port is an Effect `Context.Service`; tests use fakes.
   agent never starts on goes after 60 s. `reaction` = 👀, `none` = nothing; a
   program that is no agent always gets 👀. `blocked` / `finished` errors are
   answered in the thread.
+- **Voice notes:** an attachment with `kind: "voice"` (Telegram `voice`,
+  `video_note` as `.mp4`) in a thread is transcribed off the loop
+  (`Transcribe.ts`, OpenAI `gpt-4o-transcribe`, no language, 60 s, ≤ 25 MB,
+  key `OPENAI_API_KEY` in the bridge's env only), the transcript posted as a
+  silent "🎙 …" reply that stays, then routed back through the loop
+  (`voiced`) as text: caption, then the `[Voice message, auto-transcribed…]`
+  line and the transcript; the file is not passed on. Failure → "⚠️ Couldn't
+  transcribe: …" and nothing typed. A new thread's tab start waits for its
+  voice notes; a Telegram new topic's voice notes go in `space.create`'s
+  `voice`. Threads not ours are never transcribed; the DM isn't either.
 - **Split tabs** (several panes in one tab) share the tab's thread. With more
   than one live pane, the bridge signs each pane's messages ("✳️ claude ·
   …", numbered when two look alike) and routes the owner's message: a reply →

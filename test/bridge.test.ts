@@ -4,6 +4,7 @@ import { TestClock } from "effect/testing"
 import * as Store from "../src/bridge/Store.ts"
 import * as Bridge from "../src/bridge/Bridge.ts"
 import type { HookMessage } from "../src/bridge/Hooks.ts"
+import { openai, type Transcriber, voicePrefix } from "../src/bridge/Transcribe.ts"
 import { chunk } from "../src/bridge/Text.ts"
 import type { Chat, ChatEvent } from "../src/chat/Chat.ts"
 import type { Agent, Settings as ConfigSettings } from "../src/Config.ts"
@@ -74,6 +75,7 @@ const setupWith = (
     readonly onKeys?: (keys: ReadonlyArray<string>) => void
     /** `message.delete` answers MethodNotFound (an adapter that cannot delete). */
     readonly noDelete?: boolean
+    readonly transcriber?: Transcriber
   } = {}
 ) => Effect.gen(function*() {
   let roomDeleteFailures = extra.roomDeleteFailures ?? 0
@@ -1775,4 +1777,173 @@ describe("prompts typed at the computer (UserPromptSubmit)", () => {
     const long = Bridge.deskPrompt("x".repeat(5000))
     assert.strictEqual(long, `**🖥 you** ·\n> ${"x".repeat(3500)}…`)
   })
+})
+
+describe("voice notes", () => {
+  /** Transcribes `ok-<text>.ogg` as `<text>`; anything else fails. `gate`, when given, holds every answer until it opens. */
+  const fake = (gate?: Deferred.Deferred<void>): Transcriber => ({
+    transcribe: (recording) =>
+      (gate === undefined ? Effect.void : Deferred.await(gate)).pipe(
+        Effect.andThen(
+          recording.name.startsWith("ok-")
+            ? Effect.succeed(recording.name.slice(3, -4))
+            : Effect.fail(new Error("OpenAI answered 401"))
+        )
+      )
+  })
+  const voice = (name: string) => ({ name, url: "http://files/x", size: 10, contentType: "audio/ogg", kind: "voice" as const })
+  const received = (attachments: ReadonlyArray<any>, text = "", thread = "thread-✳️main", id = "v1"): ChatEvent => ({
+    _tag: "message.received",
+    adapter: "discord",
+    params: { place: { kind: "thread", thread: ThreadId.make(thread) }, message: MessageId.make(id), text, attachments }
+  })
+  const begin = (transcriber: Transcriber) =>
+    Effect.gen(function*() {
+      const env = yield* setupWith({ transcriber })
+      yield* Queue.offer(env.coreEvents, { _tag: "snapshot", seq: 1, terminals: [terminal("t1", { template: "claude" })] })
+      yield* Queue.offer(env.chatEvents, { _tag: "adapter.connected", adapter: "discord", info: { name: "d", version: "0" }, capabilities })
+      yield* Effect.all([env.take, env.take, env.take])
+      yield* Effect.yieldNow
+      return env
+    })
+
+  it.effect("posts the transcript, types it with the prefix, and the desk mirror does not echo it", () =>
+    Effect.gen(function*() {
+      const env = yield* begin(fake())
+      yield* Queue.offer(env.chatEvents, received([voice("ok-fix the *login* page.ogg")]))
+      const posted = yield* env.take
+      assert.deepStrictEqual([posted.method, posted.params.text, posted.params.replyTo, posted.params.silent], [
+        "message.post",
+        "🎙 fix the \\*login\\* page",
+        "v1",
+        true
+      ])
+      const sent = yield* Queue.take(env.coreCalls)
+      assert.deepStrictEqual(sent, {
+        method: "terminal.send",
+        params: { terminal: "t1", text: `${voicePrefix}\nfix the *login* page` }
+      })
+      yield* env.take // 👀
+      // No audio file is put beside the agent.
+      assert.strictEqual(yield* Queue.size(env.coreCalls), 0)
+      // Claude's UserPromptSubmit of that text is ours: nothing is mirrored.
+      yield* Queue.offer(env.hooks, { terminal: "t1", event: "UserPromptSubmit", text: `${voicePrefix}\nfix the *login* page` })
+      yield* Effect.yieldNow
+      assert.strictEqual(yield* Queue.size(env.calls), 0)
+    }))
+
+  it.effect("a caption comes first, other attachments as before", () =>
+    Effect.gen(function*() {
+      const env = yield* begin(fake())
+      yield* Queue.offer(env.chatEvents, received([voice("ok-and run the tests.ogg")], "see the log"))
+      yield* env.take // 🎙
+      const sent = yield* Queue.take(env.coreCalls)
+      assert.strictEqual(sent.params.text, `see the log\n${voicePrefix}\nand run the tests`)
+    }))
+
+  it.effect("a failure says why and types nothing", () =>
+    Effect.gen(function*() {
+      const env = yield* begin(fake())
+      yield* Queue.offer(env.chatEvents, received([voice("broken.ogg")], "with a caption"))
+      const posted = yield* env.take
+      assert.deepStrictEqual([posted.params.text, posted.params.replyTo], ["⚠️ Couldn't transcribe: OpenAI answered 401", "v1"])
+      yield* Effect.yieldNow
+      assert.strictEqual(yield* Queue.size(env.coreCalls), 0)
+      assert.strictEqual(yield* Queue.size(env.calls), 0)
+    }))
+
+  it.effect("a voice note in a thread that is not ours is not transcribed", () =>
+    Effect.gen(function*() {
+      let asked = 0
+      const env = yield* begin({ transcribe: () => Effect.sync(() => asked++).pipe(Effect.as("x")) })
+      yield* Queue.offer(env.chatEvents, received([voice("ok-x.ogg")], "", "someone-elses"))
+      yield* Effect.yieldNow
+      assert.strictEqual(asked, 0)
+      assert.strictEqual(yield* Queue.size(env.calls), 0)
+    }))
+
+  it.effect("the first message of a new thread: its tab waits for the transcript, which becomes the task", () =>
+    Effect.gen(function*() {
+      const gate = yield* Deferred.make<void>()
+      const env = yield* begin(fake(gate))
+      yield* Queue.offer(env.chatEvents, {
+        _tag: "thread.created",
+        adapter: "discord",
+        params: { room: RoomId.make("room-api"), thread: ThreadId.make("th-new"), name: "✳️fix" }
+      })
+      yield* Queue.offer(env.chatEvents, received([voice("ok-fix the login form.ogg")], "", "th-new", "u1"))
+      for (let i = 0; i < 20; i++) yield* Effect.yieldNow // both handled, the start's timer set
+      yield* TestClock.adjust("5 seconds")
+      for (let i = 0; i < 20; i++) yield* Effect.yieldNow
+      assert.strictEqual(yield* Queue.size(env.appCalls), 0) // held for the transcript
+      yield* Deferred.succeed(gate, undefined)
+      assert.strictEqual((yield* env.take).params.text, "🎙 fix the login form")
+      yield* env.take // 👀 (ack = reaction)
+      assert.deepStrictEqual((yield* Queue.take(env.appCalls)).params, {
+        space: "sp1",
+        name: "fix",
+        folder: "/p/api",
+        argv: ["claude"],
+        task: `${voicePrefix}\nfix the login form`
+      })
+    }))
+
+  it.effect("space.create with voice notes: transcribed into the task, the transcript posted in the new thread", () =>
+    Effect.gen(function*() {
+      const env = yield* begin(fake())
+      const reply = yield* Deferred.make<any, any>()
+      yield* Queue.offer(env.chatEvents, {
+        _tag: "space.create",
+        adapter: "discord",
+        params: {
+          name: "voice",
+          folder: "/tmp",
+          agent: "claude",
+          task: "typed first",
+          voice: [{ message: MessageId.make("u7"), attachment: voice("ok-then this.ogg") }, { message: MessageId.make("u8"), attachment: voice("bad.ogg") }]
+        },
+        reply
+      } as any)
+      assert.strictEqual((yield* Queue.take(env.appCalls)).params.task, `typed first\n\n${voicePrefix}\nthen this`)
+      const made = yield* Deferred.await(reply)
+      yield* Effect.all([env.take, env.take]) // room, thread
+      const posts = [yield* env.take, yield* env.take].map((p) => [p.params.place.thread, p.params.replyTo, p.params.text])
+      assert.deepStrictEqual(posts, [
+        [made.thread, "u7", "🎙 then this"],
+        [made.thread, "u8", "⚠️ Couldn't transcribe: OpenAI answered 401"]
+      ])
+    }))
+
+  it.effect("the OpenAI transcriber: no key, an error that names the key, the text", () =>
+    Effect.gen(function*() {
+      const recording = { name: "voice-1", url: "", contentType: "audio/ogg" }
+      const none = yield* openai({ apiKey: undefined }).transcribe(recording).pipe(Effect.flip)
+      assert.include(none.message, "no OPENAI_API_KEY")
+      const big = yield* openai({ apiKey: "sk-test" }).transcribe({ ...recording, size: 30 * 1024 * 1024 }).pipe(Effect.flip)
+      assert.strictEqual(big.message, "the recording is over 25 MB")
+
+      const seen: Array<string> = []
+      const server = createServer((req, res) => {
+        const chunks: Array<Buffer> = []
+        req.on("data", (c) => chunks.push(c))
+        req.on("end", () => {
+          if (req.url === "/file") return res.end("OggS")
+          seen.push(Buffer.concat(chunks).toString("latin1"))
+          const bad = req.headers.authorization === "Bearer sk-wrong-key-123456"
+          res.writeHead(bad ? 401 : 200, { "content-type": "application/json" })
+          res.end(JSON.stringify(bad ? { error: { message: "Incorrect API key provided: sk-wrong-key-123456." } } : { text: " привет, run the tests " }))
+        })
+      })
+      yield* Effect.promise(() => new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve)))
+      const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`
+      const local = { ...recording, url: `${base}/file` }
+      const text = yield* openai({ apiKey: "sk-good", endpoint: `${base}/t` }).transcribe(local)
+      assert.strictEqual(text, "привет, run the tests")
+      assert.include(seen[0]!, "filename=\"voice-1.ogg\"")
+      assert.include(seen[0]!, "gpt-4o-transcribe")
+      assert.notInclude(seen[0]!, "name=\"language\"")
+      const refused = yield* openai({ apiKey: "sk-wrong-key-123456", endpoint: `${base}/t` }).transcribe(local).pipe(Effect.flip)
+      assert.strictEqual(refused.message, "OpenAI answered 401: Incorrect API key provided: <key>.")
+      server.close()
+    }))
 })

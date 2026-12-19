@@ -29,7 +29,7 @@
  * Everything runs in one loop over the merged core and chat events, so the
  * state needs no locks.
  */
-import { Clock, Deferred, Duration, Effect, Queue, Stream } from "effect"
+import { Clock, Deferred, Duration, Effect, Queue, Result as Res, Stream } from "effect"
 import { mkdirSync, statSync } from "node:fs"
 import { stat } from "node:fs/promises"
 import { homedir } from "node:os"
@@ -41,7 +41,7 @@ import type { HerdrApp } from "../core/HerdrApp.ts"
 import { CoreError, type HerdrCore } from "../core/HerdrCore.ts"
 import type { Terminal } from "../core/Methods.ts"
 import * as Spaces from "../core/Spaces.ts"
-import type { Action, Capabilities, OutgoingFile, Place } from "../protocol/Chat.ts"
+import type { Action, Attachment, Capabilities, OutgoingFile, Place } from "../protocol/Chat.ts"
 import { ActionId, MessageId, RoomId, ThreadId } from "../protocol/Chat.ts"
 import { ErrorCode } from "../protocol/JsonRpc.ts"
 import { folderName } from "../protocol/Names.ts"
@@ -53,6 +53,7 @@ import * as Questions from "./Questions.ts"
 import * as Settings from "./Settings.ts"
 import * as Store from "./Store.ts"
 import { chunk, takeFiles } from "./Text.ts"
+import * as Transcribe from "./Transcribe.ts"
 
 /** Wait this long after `done` for the hook's reply before posting a bare "Done". */
 const replyGrace = Duration.seconds(4)
@@ -214,6 +215,8 @@ export const run = Effect.fnUntraced(function*(options: {
   readonly settings?: ConfigSettings
   /** Where those changes are kept (tests); `settings.json` in the state folder by default. */
   readonly settingsFile?: string
+  /** Voice notes to text; without it every voice note gets "Couldn't transcribe". */
+  readonly transcriber?: Transcribe.Transcriber
 }) {
   const { core, agents } = options
   const settingsFile = options.settingsFile ?? Settings.file()
@@ -852,6 +855,103 @@ export const run = Effect.fnUntraced(function*(options: {
         data: Buffer.from(bytes).toString("base64")
       })
       return put.path
+    })
+
+  // Voice notes: transcribed off the loop (up to a minute), then routed like typed text.
+
+  const transcriber = options.transcriber ?? Transcribe.openai({ apiKey: undefined })
+  const isVoice = (attachment: Attachment) => attachment.kind === "voice"
+  /** Voice notes in new threads still being transcribed: their tab waits for them. */
+  const voicePending = new Map<string, number>()
+  /** Tabs held back for those. */
+  const heldStarts = new Map<string, Extract<Input, { readonly from: "start" }>>()
+
+  /** The recordings' text for the agent, or why there is none. */
+  const transcribeAll = (recordings: ReadonlyArray<Attachment>) =>
+    Effect.forEach(recordings, (recording) => transcriber.transcribe(recording)).pipe(
+      Effect.tap((texts) => Effect.logInfo(`transcribed ${texts.length} voice note(s), ${texts.join(" ").length} characters`)),
+      Effect.result
+    )
+
+  /** "🎙 transcript" (it stays), or "⚠️ Couldn't transcribe", as a silent reply to the voice note. */
+  const showTranscript = (adapter: string, place: Place, message: MessageId, result: Res.Result<ReadonlyArray<string>, Error>) =>
+    chat.call(adapter, "message.post", {
+      place,
+      text: Res.isSuccess(result)
+        ? result.success.map(Transcribe.transcriptPost).join("\n\n")
+        : `⚠️ Couldn't transcribe: ${result.failure.message}`,
+      replyTo: message,
+      silent: true
+    }).pipe(Effect.catch((error) => Effect.logWarning(`${adapter}: cannot post a transcript: ${error.message}`)))
+
+  /**
+   * A message with voice notes in a thread: transcribed in the background,
+   * then back through the loop as text (`voiced`). Threads not ours are left
+   * alone, so nothing is sent to the transcription API for them.
+   */
+  const receiveVoice = (adapter: string, params: Params<AdapterToBridge["message.received"]>, thread: string) =>
+    Effect.gen(function*() {
+      const key = threadKey(adapter, thread)
+      if (!firstMessages.has(key) && tabOfThread(yield* loadStore, adapter, thread) === undefined) return
+      if (firstMessages.has(key)) voicePending.set(key, (voicePending.get(key) ?? 0) + 1)
+      yield* transcribeAll(params.attachments.filter(isVoice)).pipe(
+        Effect.tap((result) => showTranscript(adapter, params.place, params.message, result)),
+        Effect.flatMap((result) => Queue.offer(later, { from: "voiced", adapter, params, thread, result })),
+        Effect.forkScoped
+      )
+    })
+
+  /** Back from the transcription: the caption, then the transcripts, routed as if typed; nothing on failure. */
+  const voiced = (input: Extract<Input, { readonly from: "voiced" }>) =>
+    Effect.gen(function*() {
+      const { adapter, params, result } = input
+      if (Res.isSuccess(result)) {
+        const text = [params.text.trim(), ...result.success.map(Transcribe.voiceText)].filter((part) => part !== "").join("\n")
+        yield* forward(adapter, { ...params, text, attachments: params.attachments.filter((a) => !isVoice(a)) })
+      }
+      const key = threadKey(adapter, input.thread)
+      const left = (voicePending.get(key) ?? 0) - 1
+      if (left > 0) return voicePending.set(key, left)
+      voicePending.delete(key)
+      const held = heldStarts.get(key)
+      heldStarts.delete(key)
+      if (held !== undefined) yield* startHeld(held)
+    })
+
+  const startHeld = (input: Extract<Input, { readonly from: "start" }>) =>
+    startTab(input.adapter, input.spaceId, input.thread, input.agent, input.name).pipe(
+      Effect.catch((error) => Effect.logWarning(`cannot open a tab for a new thread: ${error.message}`))
+    )
+
+  /**
+   * An adapter's `space.create` with voice notes: transcribed first (off the
+   * loop), their text added to the task, each transcript posted in the new
+   * tab's thread.
+   */
+  const createSpaceWithVoice = (
+    adapter: string,
+    params: Params<AdapterToBridge["space.create"]>,
+    reply: Deferred.Deferred<Result<AdapterToBridge["space.create"]>, RpcError>
+  ) =>
+    Effect.forEach(params.voice ?? [], (one) => transcribeAll([one.attachment])).pipe(
+      Effect.flatMap((results) => Queue.offer(later, { from: "space", adapter, params, reply, results })),
+      Effect.forkScoped,
+      Effect.asVoid
+    )
+
+  const spaceVoiced = (input: Extract<Input, { readonly from: "space" }>) =>
+    Effect.gen(function*() {
+      const { adapter, params, results } = input
+      const texts = results.flatMap((result) => Res.isSuccess(result) ? result.success.map(Transcribe.voiceText) : [])
+      const task = [params.task?.trim() ?? "", ...texts].filter((part) => part !== "").join("\n\n")
+      const { voice: _, task: __, ...rest } = params
+      const exit = yield* createSpace(adapter, task === "" ? rest : { ...rest, task }).pipe(Effect.exit)
+      yield* Deferred.done(input.reply, exit)
+      if (exit._tag !== "Success" || exit.value.thread === undefined) return
+      const place: Place = { kind: "thread", thread: exit.value.thread }
+      for (const [index, one] of (params.voice ?? []).entries()) {
+        yield* showTranscript(adapter, place, one.message, results[index]!)
+      }
     })
 
   const forward = (adapter: string, params: Params<AdapterToBridge["message.received"]>) =>
@@ -1936,6 +2036,7 @@ export const run = Effect.fnUntraced(function*(options: {
           Effect.flatMap((exit) => Deferred.done(event.reply, exit))
         )
       case "space.create":
+        if ((event.params.voice ?? []).length > 0) return createSpaceWithVoice(event.adapter, event.params, event.reply)
         return createSpace(event.adapter, event.params).pipe(
           Effect.exit,
           Effect.flatMap((exit) => Deferred.done(event.reply, exit))
@@ -1945,7 +2046,9 @@ export const run = Effect.fnUntraced(function*(options: {
       case "thread.created":
         return threadCreated(event.adapter, event.params)
       case "message.received":
-        return forward(event.adapter, event.params)
+        return event.params.place.kind === "thread" && event.params.attachments.some(isVoice)
+          ? receiveVoice(event.adapter, event.params, event.params.place.thread)
+          : forward(event.adapter, event.params)
       case "action.pressed":
         return event.params.action.startsWith("newtab:")
           ? answerNewTab(event.adapter, event.params)
@@ -1981,6 +2084,20 @@ export const run = Effect.fnUntraced(function*(options: {
       readonly agent: string
       readonly name: string
     }
+    | {
+      readonly from: "voiced"
+      readonly adapter: string
+      readonly params: Params<AdapterToBridge["message.received"]>
+      readonly thread: string
+      readonly result: Res.Result<ReadonlyArray<string>, Error>
+    }
+    | {
+      readonly from: "space"
+      readonly adapter: string
+      readonly params: Params<AdapterToBridge["space.create"]>
+      readonly reply: Deferred.Deferred<Result<AdapterToBridge["space.create"]>, RpcError>
+      readonly results: ReadonlyArray<Res.Result<ReadonlyArray<string>, Error>>
+    }
   const dashboardTicks = options.dashboardEvery === undefined
     ? Stream.empty
     : Stream.tick(options.dashboardEvery).pipe(Stream.map((): Input => ({ from: "dashboard" })))
@@ -2007,9 +2124,15 @@ export const run = Effect.fnUntraced(function*(options: {
             ? questionShown(input.address, terminals.get(input.address)?.status)
             : Effect.void
         case "start":
-          return startTab(input.adapter, input.spaceId, input.thread, input.agent, input.name).pipe(
-            Effect.catch((error) => Effect.logWarning(`cannot open a tab for a new thread: ${error.message}`))
-          )
+          // A voice note written with the thread is still being transcribed: the tab waits for its text.
+          if ((voicePending.get(threadKey(input.adapter, input.thread)) ?? 0) > 0) {
+            return Effect.sync(() => heldStarts.set(threadKey(input.adapter, input.thread), input))
+          }
+          return startHeld(input)
+        case "voiced":
+          return voiced(input)
+        case "space":
+          return spaceVoiced(input)
         case "core":
           return onCore(input.event).pipe(Effect.andThen(input.event._tag === "other" ? Effect.void : markDirty))
         case "chat":
