@@ -8,7 +8,36 @@ change the config or the chat protocol). Where it's heading:
 
 ## Unreleased
 
+## 0.7.0 (2026-12-19)
+
+The first release of the fork, published as **`@ikaros-labs/herdr-link`**
+(upstream: [`@thl-ai/herdr-link`](https://www.npmjs.com/package/@thl-ai/herdr-link)).
+It gathers five pieces of work: F1 no herdr-app needed (`layout = "core"`,
+the socket found as `hc` finds it), F2 machine settings (`/settings`,
+`/mode`, desk prompts, `//` passthrough, a quieter acknowledgement), F3 voice
+notes transcribed into prompts, F4 a Telegram topic per tab, and F5 an
+install a coding agent can do, without sudo. The commands keep their names
+(`herdr-link`, `herdr-link-telegram`, `herdr-link-discord`).
+
 ### Added
+
+- `herdr-link setup` (`npx -y @ikaros-labs/herdr-link@latest setup`): a
+  Telegram install in one command, for people and for their coding agents
+  ([INSTALL.md](INSTALL.md)). It checks the token, the group (Topics on, the
+  bot an admin with Manage Topics) and the owner, and stops with the exact
+  Telegram clicks when something is missing; pins a copy into
+  `~/.local/share/herdr-link/<version>` with commands in `~/.local/bin`;
+  writes the token only to `~/.config/herdr-link/.env` (0600) and a config
+  (`layout = "core"`, Claude, `machine`, `[transcription]` with an OpenAI
+  key); installs the Claude Code hook and the user service; waits for the
+  bridge to log in and posts "✅ herdr-link is connected on <machine>" in the
+  group. A hidden token prompt in a terminal, else `TELEGRAM_TOKEN` or
+  `--token-stdin`; `--json` step results, `--dry-run`, documented exit codes.
+  Re-running it repairs and never duplicates anything.
+- `herdr-link upgrade [--to <spec>]` (a new pinned version, the previous one
+  kept), `herdr-link rollback`, `herdr-link uninstall [--purge]`.
+- `herdr-link status` also shows the service's state, the installed and
+  previous versions and the last log lines.
 
 - Telegram: a topic per tab again, now the default (setting `topics`, in
   `/settings` as **Telegram topics**: `tab` or `space`). A tab's topic is
@@ -82,6 +111,13 @@ change the config or the chat protocol). Where it's heading:
 
 ### Changed
 
+- The service runs Node by its real path (fnm's per-shell links resolved; a
+  warning for an nvm / fnm / volta Node), with the herdr-core socket found at
+  install time (`HC_SOCKET`), `NODE_OPTIONS=--dns-result-order=ipv4first
+  --no-network-family-autoselection` and a 10 s stop timeout; on macOS the
+  same as the LaunchAgent's `EnvironmentVariables`. On Linux, setup turns on
+  linger without sudo where allowed, and otherwise prints the command.
+- Published as `@ikaros-labs/herdr-link`.
 - Your message to an agent is acknowledged with a silent "⏳ on it…" reply
   instead of 👀 (`ack = "message"`, the new default). It becomes the turn's
   progress message, edited as the turn goes, and is deleted when the turn

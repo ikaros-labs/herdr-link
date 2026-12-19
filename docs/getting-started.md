@@ -2,10 +2,11 @@
 
 From nothing to answering your agents from your phone, in about ten minutes.
 
-> **Rather have your agent do it?** Tell it: `Read
-> https://thl-ai.github.io/herdr-link/install.md and install herdr-link for
-> me.` It follows [these instructions](install-with-an-agent.md) and leaves
-> you only the clicks in your chat app and the bot token.
+> **Telegram, in one command:** `npx -y @ikaros-labs/herdr-link@latest setup`
+> does all of this for Telegram without sudo (a pinned copy in your home, the
+> hook, the service), and a coding agent can run it for you:
+> [INSTALL.md](../INSTALL.md). The rest of this page is the manual way, and
+> the way for Discord ([with an agent](install-with-an-agent.md)).
 
 ## What you need
 
@@ -21,8 +22,11 @@ From nothing to answering your agents from your phone, in about ten minutes.
 ## 1. Install herdr-link
 
 ```sh
-npm install -g @thl-ai/herdr-link
+npm install -g @ikaros-labs/herdr-link
 ```
+
+Use a Node of your own (fnm, nvm, or a Node folder in your home) so this needs
+no sudo.
 
 ## 2. Connect a chat app
 
@@ -229,16 +233,19 @@ herdr-link status          # what the running bridge says right now
 herdr-link service logs    # what it has been doing
 ```
 
-**Updating:** `npm install -g @thl-ai/herdr-link@latest`, then
-`herdr-link service install` to restart on the new version.
+**Updating:** installed with `setup`: `herdr-link upgrade` (and
+`herdr-link rollback` to go back). Installed with npm: `npm install -g
+@ikaros-labs/herdr-link@latest`, then `herdr-link service install` to restart
+on the new version.
 
-**Removing:**
+**Removing:** installed with `setup`: `herdr-link mod uninstall`, then
+`herdr-link uninstall --purge`. Installed with npm:
 
 ```sh
 herdr-link mod uninstall
 herdr-link service uninstall
 herdr-link hooks uninstall
-npm uninstall -g @thl-ai/herdr-link
+npm uninstall -g @ikaros-labs/herdr-link
 rm -r ~/.config/herdr-link
 ```
 

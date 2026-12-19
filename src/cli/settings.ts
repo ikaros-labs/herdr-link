@@ -12,30 +12,18 @@ import { Effect } from "effect"
 import { readFileSync, writeFileSync } from "node:fs"
 import * as LocalState from "../bridge/LocalState.ts"
 import * as Config from "../Config.ts"
+import * as CliConfig from "./config.ts"
 import { configFile } from "./paths.ts"
 import { bad, note, ok } from "./prompt.ts"
+import { installInfo } from "./install.ts"
 import * as Service from "./service.ts"
-
-const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
 /**
  * Sets `key = value` in the `[adapters.<name>]` section of a TOML text: the
  * key's line is replaced, or added right under the section header.
  */
-export const setAdapterKey = (text: string, adapter: string, key: string, value: boolean): string => {
-  const lines = text.split("\n")
-  const header = new RegExp(`^\\s*\\[\\s*adapters\\.${escape(adapter)}\\s*\\]\\s*(#.*)?$`)
-  const start = lines.findIndex((line) => header.test(line))
-  if (start === -1) throw new Error(`no [adapters.${adapter}] section in the config`)
-  let end = lines.findIndex((line, index) => index > start && /^\s*\[/.test(line))
-  if (end === -1) end = lines.length
-  const keyLine = new RegExp(`^\\s*${escape(key)}\\s*=`)
-  const at = lines.findIndex((line, index) => index > start && index < end && keyLine.test(line))
-  const line = `${key} = ${value}`
-  if (at === -1) lines.splice(start + 1, 0, line)
-  else lines[at] = line
-  return lines.join("\n")
-}
+export const setAdapterKey = (text: string, adapter: string, key: string, value: boolean): string =>
+  CliConfig.setKey(text, `adapters.${adapter}`, key, value, { create: false })
 
 const onOff = (word: string | undefined) => (word === "on" ? true : word === "off" ? false : undefined)
 
@@ -86,26 +74,43 @@ export const desk = (word: string | undefined) => {
   return 0
 }
 
+/** The service as its manager sees it, if this platform has one. */
+const serviceState = () => {
+  try {
+    const service = Service.manager()
+    return { name: service.name, ...service.status(), logs: service.logs().split("\n").filter((l) => l !== "").slice(-10) }
+  } catch {
+    return undefined
+  }
+}
+
 export const status = (json: boolean) => {
   const status = LocalState.readStatus()
   const alive = LocalState.isAlive(status)
+  const service = serviceState()
+  const install = installInfo()
   if (json) {
-    console.log(JSON.stringify({ alive, desk: LocalState.atDesk(), status: status ?? null }, null, 2))
+    console.log(JSON.stringify({ alive, desk: LocalState.atDesk(), status: status ?? null, service: service ?? null, install }, null, 2))
     return alive ? 0 : 1
   }
-  if (status === undefined) {
-    bad("herdr-link hasn't run yet (no status.json)")
-    return 1
+  ok(`version ${install.running}${install.current === undefined ? "" : ` (installed: ${install.current}${install.previous === undefined ? "" : `, previous: ${install.previous}`})`}`)
+  if (service !== undefined) (service.running ? ok : bad)(`${service.name} service: ${service.details}`)
+  if (status === undefined) bad("herdr-link hasn't run yet (no status.json)")
+  else {
+    if (!alive) bad(status.running ? `not answering since ${status.updated}` : `stopped at ${status.updated}`)
+    else ok(`running ${status.version}, pid ${status.pid}, since ${status.started}`)
+    for (const a of status.adapters) {
+      const state = !a.enabled ? "off" : a.connected ? "connected" : a.error === undefined ? "connecting" : a.error
+      ;(a.enabled && !a.connected ? bad : ok)(`${a.name}: ${state}${a.enabled && !a.dashboard ? " (no dashboard)" : ""}`)
+    }
+    for (const [agent, hook] of Object.entries(status.hooks)) {
+      if (hook !== "absent") (hook === "ok" ? ok : bad)(`${agent} hook: ${hook}`)
+    }
+    ok(LocalState.atDesk() ? "at the desk (no pushes)" : "away (pushes on)")
   }
-  if (!alive) bad(status.running ? `not answering since ${status.updated}` : `stopped at ${status.updated}`)
-  else ok(`running ${status.version}, pid ${status.pid}, since ${status.started}`)
-  for (const a of status.adapters) {
-    const state = !a.enabled ? "off" : a.connected ? "connected" : a.error === undefined ? "connecting" : a.error
-    ;(a.enabled && !a.connected ? bad : ok)(`${a.name}: ${state}${a.enabled && !a.dashboard ? " (no dashboard)" : ""}`)
+  if (service !== undefined && service.logs.length > 0) {
+    console.log("\nlast log lines:")
+    for (const line of service.logs) note(line)
   }
-  for (const [agent, hook] of Object.entries(status.hooks)) {
-    if (hook !== "absent") (hook === "ok" ? ok : bad)(`${agent} hook: ${hook}`)
-  }
-  ok(LocalState.atDesk() ? "at the desk (no pushes)" : "away (pushes on)")
   return alive ? 0 : 1
 }
