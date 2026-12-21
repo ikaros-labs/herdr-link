@@ -18,6 +18,7 @@
 # folders = "~"            # where new spaces' folders go and the folder picker starts (~ or inside it)
 # topics = "tab"           # Telegram: a topic per tab ("tab") or per space with its tabs inside ("space")
 # closed = "delete"        # a closed tab's thread/topic: "delete" at once, or "archive" (kept 7 days)
+# task_notices = "compact" # Claude's background-task notices: one line each ("compact") or nothing ("off")
 
 # Voice notes typed into agents as text. Needs OPENAI_API_KEY in .env.
 # [transcription]

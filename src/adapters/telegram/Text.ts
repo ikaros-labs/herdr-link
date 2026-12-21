@@ -61,10 +61,11 @@ const inline = (text: string) => {
 export const toHtml = (markdown: string): string => {
   const out: Array<string> = []
   let last = 0
-  for (const match of markdown.matchAll(/```(?:([\w+-]*)\n)?([\s\S]*?)```/g)) {
+  // A fence of 3+ backticks closes with the same run (a desk prompt with ``` in it gets a longer one).
+  for (const match of markdown.matchAll(/(`{3,})(?:([\w+-]*)\n)?([\s\S]*?)\1(?!`)/g)) {
     out.push(inline(markdown.slice(last, match.index)))
-    const lang = match[1] ?? ""
-    const code = escape(match[2]!.replace(/\n$/, ""))
+    const lang = match[2] ?? ""
+    const code = escape(match[3]!.replace(/\n$/, ""))
     out.push(lang === "" ? `<pre>${code}</pre>` : `<pre><code class="language-${lang}">${code}</code></pre>`)
     last = match.index + match[0].length
   }

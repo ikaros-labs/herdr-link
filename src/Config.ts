@@ -73,7 +73,9 @@ export const Settings = Schema.Struct({
   /** Telegram: a forum topic per tab (`tab`, the default) or per space, its tabs inside (`space`). */
   topics: Schema.optionalKey(Schema.Literals(["tab", "space"])),
   /** A closed tab's thread: deleted at once (`delete`, the default) or kept 7 days in the archive (`archive`). */
-  closed: Schema.optionalKey(Schema.Literals(["delete", "archive"]))
+  closed: Schema.optionalKey(Schema.Literals(["delete", "archive"])),
+  /** Claude Code's background-task notices (a finished background command): one line each (`compact`, the default) or nothing (`off`). */
+  task_notices: Schema.optionalKey(Schema.Literals(["compact", "off"]))
 })
 export type Settings = typeof Settings.Type
 

@@ -1216,7 +1216,7 @@ const run = Effect.gen(function*() {
       s,
       topic,
       to,
-      "Here, `/mode` shows and switches this tab's Claude mode. This machine's settings (acknowledgement, mode and model of new Claude tabs, folders, topics, closed tabs) are in the private chat:",
+      "Here, `/mode` shows and switches this tab's Claude mode. This machine's settings (acknowledgement, mode and model of new Claude tabs, folders, topics, closed tabs, background task notices) are in the private chat:",
       [],
       s.me.username === undefined ? [] : [{ label: "⚙️ Open settings", url: `https://t.me/${s.me.username}?start=settings` }]
     )

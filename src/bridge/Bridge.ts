@@ -54,6 +54,7 @@ import * as Modes from "./Modes.ts"
 import * as Questions from "./Questions.ts"
 import * as Settings from "./Settings.ts"
 import * as Store from "./Store.ts"
+import * as TaskNotices from "./TaskNotices.ts"
 import { chunk, takeFiles } from "./Text.ts"
 import * as Transcribe from "./Transcribe.ts"
 
@@ -93,11 +94,21 @@ const helpText = [
 
 const stateIcon: Record<string, string> = { working: "⏳", done: "✅", blocked: "⚠️", idle: "💤", error: "❌" }
 
-/** How a prompt typed at the computer shows in the chat: quoted, at most ~3500 characters. */
+/**
+ * How a prompt typed at the computer shows in the chat: quoted, at most ~3500
+ * characters. One with `<`, a backslash or a backtick goes as a code block
+ * instead (a fence longer than any backtick run in it), so it shows verbatim:
+ * Markdown escapes don't hold for raw tags everywhere (Telegram's rich
+ * messages drop `<tag>` even after a backslash).
+ */
 export const deskPrompt = (prompt: string, max = 3500) => {
   const trimmed = prompt.trim()
   const chars = [...trimmed]
   const text = chars.length > max ? `${chars.slice(0, max).join("").trimEnd()}…` : trimmed
+  if (/[<\\`]/.test(text)) {
+    const fence = "`".repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map((run) => run[0].length + 1)))
+    return `**🖥 you** ·\n${fence}\n${text}\n${fence}`
+  }
   return `**🖥 you** ·\n${text.split("\n").map((line) => `> ${line}`.trimEnd()).join("\n")}`
 }
 
@@ -1997,9 +2008,13 @@ export const run = Effect.fnUntraced(function*(options: {
       case "UserPromptSubmit":
         // A prompt submitted in the tab: typed at the computer, unless the bridge typed it.
         return Effect.suspend(() => {
-          const text = message.text ?? ""
-          if (text.trim() === "" || isOurPrompt(message.terminal, text) || setting("mirror") === "off") return Effect.void
-          return postToTab(message.terminal, speaker(message.terminal, deskPrompt(text)), undefined, [], true).pipe(
+          // Claude Code's background-task notices come this way too: a line each (`task_notices`), not a desk prompt.
+          const { notices, rest } = TaskNotices.parse(message.text ?? "")
+          const own = rest !== "" && setting("mirror") !== "off" && !isOurPrompt(message.terminal, rest)
+          const lines = setting("task_notices") === "off" ? [] : notices.map(TaskNotices.line)
+          const text = [...(own ? [deskPrompt(rest)] : []), ...(lines.length > 0 ? [lines.join("\n")] : [])].join("\n\n")
+          if (text === "") return Effect.void
+          return postToTab(message.terminal, speaker(message.terminal, text), undefined, [], true).pipe(
             Effect.flatMap((posted) =>
               posted.length === 0
                 ? Effect.void

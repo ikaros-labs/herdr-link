@@ -20,7 +20,7 @@ export const ownSpecs: ReadonlyArray<CommandSpec> = [
   { name: "tabs", description: "This space's tabs and what they are doing", options: [] },
   { name: "tab close", description: "Close this tab (asks first)", options: [] },
   { name: "exit", description: "Close this space, its agents and the topic (asks first with 2+ tabs)", options: [] },
-  { name: "settings", description: "This machine's settings: acknowledgement, new Claude tabs' mode and model, folders", options: [] },
+  { name: "settings", description: "This machine's settings: acknowledgement, new Claude tabs' mode and model, folders, task notices", options: [] },
   { name: "help", description: "What you can do here", options: [] }
 ]
 
