@@ -132,7 +132,18 @@ Claude Code fires `UserPromptSubmit` only for prompts that reach the model:
 command that becomes a prompt (`/init`, your own commands) shows as typed.
 A prompt typed while the agent works shows when you submit it.
 
-Turn it off with `mirror = "off"` in [settings](configuration.md#settings) or
+A prompt with `<tags>`, backslashes or backticks shows as a code block,
+verbatim.
+
+Claude Code submits a prompt of its own when a background task (a
+backgrounded command, agent or monitor) finishes, `<task-notification>…`.
+That is not mirrored as yours: each notice becomes one silent line,
+`⚙️ background task done · Create the builder (exit 0)` or
+`⚠️ background task failed · … (exit 1)` / `(killed)`, after your text if
+the prompt held some. `task_notices = "off"` (**Background task notices** in
+`/settings`) posts nothing for them.
+
+Turn desk prompts off with `mirror = "off"` in [settings](configuration.md#settings) or
 **Mirror desk prompts** in `/settings`. The hook event is new: run
 `herdr-link hooks install` (or `herdr-link doctor --fix`) once, and restart
 Claude sessions that were already running.

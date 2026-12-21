@@ -3,6 +3,7 @@ import { Deferred, type Duration, Effect, Queue, Result, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import * as Store from "../src/bridge/Store.ts"
 import * as Bridge from "../src/bridge/Bridge.ts"
+import * as TaskNotices from "../src/bridge/TaskNotices.ts"
 import type { HookMessage } from "../src/bridge/Hooks.ts"
 import { openai, type Transcriber, voicePrefix } from "../src/bridge/Transcribe.ts"
 import { chunk } from "../src/bridge/Text.ts"
@@ -1983,6 +1984,10 @@ describe("/mode", () => {
     }))
 })
 
+/** A task notice as Claude Code 2.1.353 submits it (captured from a real session). */
+const notice = (id: string, status: string, summary: string) =>
+  `<task-notification>\n<task-id>${id}</task-id>\n<tool-use-id>toolu_01TpaqvBpBp6N8JM869PxjEN</tool-use-id>\n<output-file>/tmp/claude-1000/proj/s/tasks/${id}.output</output-file>\n<status>${status}</status>\n<summary>${summary}</summary>\n</task-notification>`
+
 describe("prompts typed at the computer (UserPromptSubmit)", () => {
   const begin = (extra: Parameters<typeof setupWith>[0] = {}) =>
     Effect.gen(function*() {
@@ -2034,6 +2039,75 @@ describe("prompts typed at the computer (UserPromptSubmit)", () => {
       yield* Effect.yieldNow
       assert.strictEqual(yield* Queue.size(env.calls), 0)
     }))
+
+  it.effect("a background-task notice is one silent line, not a desk prompt", () =>
+    Effect.gen(function*() {
+      const env = yield* begin()
+      yield* env.prompt(notice("btmz684rq", "completed", "Background command \"Sleep three seconds\" completed (exit code 0)"))
+      const posted = yield* env.take
+      assert.deepStrictEqual([posted.params.text, posted.params.silent], ["⚙️ background task done · Sleep three seconds (exit 0)", true])
+    }))
+
+  it.effect("notices mixed with the owner's text: the text mirrored, then a line per notice", () =>
+    Effect.gen(function*() {
+      const env = yield* begin()
+      yield* env.prompt(`${notice("a1", "failed", "Background command \"Fail on purpose\" failed with exit code 1")}\n${notice("b2", "killed", "Background command \"npm run dev\" was stopped")}\nnow fix it`)
+      assert.strictEqual(
+        (yield* env.take).params.text,
+        "**🖥 you** ·\n> now fix it\n\n⚠️ background task failed · Fail on purpose (exit 1)\n⚠️ background task failed · npm run dev (killed)"
+      )
+    }))
+
+  it.effect("task_notices = off posts nothing for notices, still mirrors the owner's text", () =>
+    Effect.gen(function*() {
+      const env = yield* begin({ settings: { task_notices: "off" } })
+      yield* env.prompt(notice("a1", "completed", "Background command \"x\" completed (exit code 0)"))
+      yield* Effect.yieldNow
+      assert.strictEqual(yield* Queue.size(env.calls), 0)
+      yield* env.prompt(`${notice("a1", "completed", "Background command \"x\" completed (exit code 0)")}\nhello`)
+      assert.strictEqual((yield* env.take).params.text, "**🖥 you** ·\n> hello")
+    }))
+
+  it.effect("mirror = off still shows notices", () =>
+    Effect.gen(function*() {
+      const env = yield* begin({ settings: { mirror: "off" } })
+      yield* env.prompt(`${notice("a1", "completed", "Agent \"Review\" finished")}\nhello`)
+      assert.strictEqual((yield* env.take).params.text, "⚙️ background task done · Review")
+    }))
+
+  it("TaskNotices.parse: real payloads, two in one prompt, malformed ones kept as text", () => {
+    const two = TaskNotices.parse(`${notice("b6ns8dg32", "failed", "Background command \"Fail on purpose\" failed with exit code 1")}\n${
+      notice("btmz684rq", "completed", "Background command \"Sleep three seconds\" completed (exit code 0)")
+    }`)
+    assert.deepStrictEqual(two, {
+      notices: [{ status: "failed", label: "Fail on purpose", exit: 1 }, { status: "completed", label: "Sleep three seconds", exit: 0 }],
+      rest: ""
+    })
+    // Escaped summary text, a multi-agent summary, no summary at all.
+    assert.strictEqual(TaskNotices.parse(notice("x", "completed", "Background command \"a &amp;&amp; b &gt; c\" completed (exit code 0)")).notices[0]!.label, "a && b > c")
+    const many = "2 background agents didn't finish before the previous session ended: \"A\" (a1), \"B\" (b2)."
+    assert.strictEqual(TaskNotices.parse(notice("x", "stopped", many)).notices[0]!.label, many)
+    assert.strictEqual(TaskNotices.parse("<task-notification>\n<task-id>b9</task-id>\n<status>completed</status>\n</task-notification>").notices[0]!.label, "b9")
+    // Unclosed, or without a status: nothing taken, the prompt stays as it is.
+    const unclosed = "<task-notification>\n<task-id>b9</task-id>\n<status>completed</status>"
+    assert.deepStrictEqual(TaskNotices.parse(unclosed), { notices: [], rest: unclosed })
+    const noStatus = "<task-notification><task-id>b9</task-id></task-notification>"
+    assert.deepStrictEqual(TaskNotices.parse(noStatus), { notices: [], rest: noStatus })
+    // A command as label goes as inline code; a non-zero exit from `completed` is a failure.
+    assert.strictEqual(TaskNotices.line({ status: "completed", label: "a | b `c`", exit: 2 }), "⚠️ background task failed · `a | b 'c'` (exit 2)")
+  })
+
+  it.effect("a malformed notice is mirrored verbatim, in a code block", () =>
+    Effect.gen(function*() {
+      const env = yield* begin()
+      yield* env.prompt("<task-notification>\n<task-id>b9</task-id>")
+      assert.strictEqual((yield* env.take).params.text, "**🖥 you** ·\n```\n<task-notification>\n<task-id>b9</task-id>\n```")
+    }))
+
+  it("deskPrompt shows <tags>, backslashes and backticks verbatim in a code block", () => {
+    assert.strictEqual(Bridge.deskPrompt("use <kbd> and \\n `code`"), "**🖥 you** ·\n```\nuse <kbd> and \\n `code`\n```")
+    assert.strictEqual(Bridge.deskPrompt("a ```b``` c"), "**🖥 you** ·\n````\na ```b``` c\n````")
+  })
 
   it("deskPrompt quotes every line and cuts at ~3500 characters", () => {
     assert.strictEqual(Bridge.deskPrompt("a\n\nb"), "**🖥 you** ·\n> a\n>\n> b")

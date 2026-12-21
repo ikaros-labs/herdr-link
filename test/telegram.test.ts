@@ -22,6 +22,8 @@ describe("toHtml", () => {
     assert.strictEqual(toHtml("a < b & \"c\""), "a &lt; b &amp; &quot;c&quot;")
     assert.strictEqual(toHtml("run `ls **x**` now"), "run <code>ls **x**</code> now")
     assert.strictEqual(toHtml("```ts\nconst a = 1 < 2\n```"), "<pre><code class=\"language-ts\">const a = 1 &lt; 2</code></pre>")
+    // A longer fence holds ``` and tags verbatim (a desk prompt).
+    assert.strictEqual(toHtml("**🖥 you** ·\n````\na ```b``` <kbd> \\n\n````"), "<b>🖥 you</b> ·\n<pre>a ```b``` &lt;kbd&gt; \\n</pre>")
     assert.strictEqual(toHtml("```\nplain\n```"), "<pre>plain</pre>")
     assert.strictEqual(toHtml("```inline```"), "<pre>inline</pre>")
   })

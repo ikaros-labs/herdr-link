@@ -278,7 +278,14 @@ adapters. Each port is an Effect `Context.Service`; tests use fakes.
   terminal); a prompt with the same folded text within 30 min, or any in that
   terminal within 10 s, is ours (each entry once). Setting `mirror`. Local
   slash commands (`/clear`, `/model`) never fire it; `/init` does.
-- **Settings** (`/settings`): `ack`, `mirror`, `claude_mode`, `claude_model`, `folders`, `topics`, `closed`
+- **Background-task notices:** Claude Code's own `<task-notification>`
+  prompts (UserPromptSubmit, captured on 2.1.353: statuses `completed`,
+  `failed`, `killed`, `stopped`) become one silent line each
+  (`TaskNotices.ts`, setting `task_notices` `compact` | `off`); the rest of
+  the prompt is mirrored as a desk prompt. A desk prompt with `<`, `\` or a
+  backtick goes as a code block (Telegram's rich messages drop `\<tag>`, the
+  backslash left).
+- **Settings** (`/settings`): `ack`, `mirror`, `claude_mode`, `claude_model`, `folders`, `topics`, `closed`, `task_notices`
   (`Settings.ts`; `settings.get` / `settings.set`). Claude agents (program or
   template `claude`) get `--permission-mode` / `--model` unless their argv has
   them (or `--dangerously-skip-permissions`); `defaultFolder` and the wizard's

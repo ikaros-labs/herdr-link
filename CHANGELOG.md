@@ -8,6 +8,23 @@ change the config or the chat protocol). Where it's heading:
 
 ## Unreleased
 
+## 0.7.4 (2026-12-21)
+
+### Changed
+
+- Claude Code's background-task notices (a backgrounded command, agent or
+  monitor finishing) are no longer mirrored as if you had typed them: each
+  becomes one silent line in the tab's topic, `⚙️ background task done ·
+  Create the builder (exit 0)`, or `⚠️ background task failed · … (exit 1)` /
+  `(killed)`. A prompt that mixes notices with your own text shows the text
+  as before, then the lines. New machine setting `task_notices` (/settings →
+  Background task notices): `compact` (default) or `off` (nothing posted).
+
+### Fixed
+
+- A desk prompt with `<tags>`, backslashes or backticks shows verbatim (as a
+  code block) instead of losing its tags and leaving stray backslashes.
+
 ## 0.7.3 (2026-12-19)
 
 ### Changed

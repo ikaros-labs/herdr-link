@@ -4,7 +4,8 @@
  * are shown in the chat, the permission mode and model of new
  * Claude tabs, where new spaces' folders go, (Telegram) whether a forum
  * topic stands for a tab or a space, and whether a closed tab's thread is
- * deleted at once or kept a week in the archive.
+ * deleted at once or kept a week in the archive, and whether Claude's
+ * background-task notices show as one line each or not at all.
  *
  * Each value comes from `settings.json` in the state folder when the owner
  * set it there ("set here"), else from the config's `[settings]` ("from
@@ -17,8 +18,8 @@ import { join, sep } from "node:path"
 import type { Settings as ConfigSettings } from "../Config.ts"
 import { stateDir } from "./LocalState.ts"
 
-export type Key = "ack" | "mirror" | "claude_mode" | "claude_model" | "folders" | "topics" | "closed"
-export const keys: ReadonlyArray<Key> = ["ack", "mirror", "claude_mode", "claude_model", "folders", "topics", "closed"]
+export type Key = "ack" | "mirror" | "claude_mode" | "claude_model" | "folders" | "topics" | "closed" | "task_notices"
+export const keys: ReadonlyArray<Key> = ["ack", "mirror", "claude_mode", "claude_model", "folders", "topics", "closed", "task_notices"]
 export type Ack = "message" | "reaction" | "none"
 export type Source = "here" | "config" | "default"
 
@@ -134,6 +135,15 @@ export const defs: Readonly<Record<Key, Def>> = {
       { value: "archive", label: "📦 Archived, deleted after 7 days" }
     ],
     check: (value) => (value === "delete" || value === "archive" ? undefined : "delete or archive")
+  },
+  task_notices: {
+    label: "Background task notices",
+    fallback: "compact",
+    choices: [
+      { value: "compact", label: "⚙️ One line each" },
+      { value: "off", label: "Off" }
+    ],
+    check: (value) => (value === "compact" || value === "off" ? undefined : "compact or off")
   }
 }
 
