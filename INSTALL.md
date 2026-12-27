@@ -58,8 +58,8 @@ npx -y @ikaros-labs/herdr-link@latest setup --json
 
 It checks the bot, the group and the owner, pins a copy into
 `~/.local/share/herdr-link/<version>` with commands in `~/.local/bin`, writes
-`~/.config/herdr-link/.env` (0600) and `config.toml`, installs the Claude Code
-reply hook and the user service, waits for the bridge to log in and posts
+`~/.config/herdr-link/.env` (0600) and `config.toml`, installs the reply
+hook for Claude Code (and Codex, when installed) and the user service, waits for the bridge to log in and posts
 "✅ herdr-link is connected on <machine or hostname>" in the group. Re-running it is safe:
 it repairs and never adds anything twice.
 
@@ -116,7 +116,13 @@ herdr-link status     # service active, telegram: connected, last log lines
 herdr-link doctor     # every line ✓
 ```
 
-Then the owner restarts running Claude Code sessions (hooks load at start)
+**With Codex on the machine**, setup ends with a warning: Codex runs a new hook
+only after its user trusts it. That is the owner's to do, not yours: start
+`codex` in a terminal and, at "Hooks need review", review and trust
+herdr-link's three (or `/hooks` in Codex). `herdr-link status` then shows
+`codex hook: ok`. It is asked once, not at every upgrade.
+
+Then the owner restarts running Claude Code and Codex sessions (hooks load at start)
 and writes in a tab's topic: the reply comes back there. A closed tab's topic
 is deleted at once; `/settings` → **Closed tabs' topics** → **Archived** keeps
 it closed for 7 days instead.

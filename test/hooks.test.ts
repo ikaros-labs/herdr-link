@@ -10,10 +10,10 @@ import * as Hooks from "../src/bridge/Hooks.ts"
 const script = fileURLToPath(new URL("../hooks/herdr-link-hook.mjs", import.meta.url))
 
 /** Runs the hook like an agent would; async, because the listening server shares this process. */
-const runHook = (socket: string, payload: object, terminal: string | null = "t5") =>
+const runHook = (socket: string, payload: object, terminal: string | null = "t5", args: Array<string> = []) =>
   Effect.promise(() =>
     new Promise<string>((resolve) => {
-      const child = spawn(process.execPath, [script], {
+      const child = spawn(process.execPath, [script, ...args], {
         env: { PATH: process.env.PATH, HERDR_LINK_SOCKET: socket, ...(terminal ? { HC_TERMINAL_ID: terminal } : {}) }
       })
       let output = ""
@@ -108,4 +108,74 @@ describe("agent hook", () => {
       const output = yield* runHook(join(tmpdir(), "no-such-bridge.sock"), { hook_event_name: "Stop", last_assistant_message: "x" })
       assert.strictEqual(output, "")
     }))
+})
+
+/** Payloads of Codex 0.180.0's hooks, captured live (ids and paths changed). */
+const codex = (event: string, extra: object = {}) => ({
+  session_id: "s-1",
+  turn_id: "turn-2",
+  transcript_path: null,
+  cwd: "/home/me/api",
+  hook_event_name: event,
+  model: "gpt-6.3-astra",
+  permission_mode: "default",
+  ...extra
+})
+
+describe("agent hook, Codex", () => {
+  it.live("sends the session, never the terminal of the daemon it runs in", () =>
+    Effect.gen(function*() {
+      const dir = mkdtempSync(join(tmpdir(), "hb-hook-"))
+      const socket = join(dir, "hooks.sock")
+      const messages = yield* Hooks.listen(socket)
+      const run = (payload: object, terminal: string | null = "t1") => runHook(socket, payload, terminal, ["--codex"])
+
+      const item = (turn: string, item: object) =>
+        JSON.stringify({ type: "event_msg", payload: { type: "item_completed", turn_id: turn, item } })
+      const said = (phase: string, text: string) => ({ type: "AgentMessage", phase, content: [{ type: "Text", text }] })
+      const rollout = (name: string, ...lines: Array<string>) => {
+        writeFileSync(join(dir, name), lines.join("\n"))
+        return join(dir, name)
+      }
+      const noted = rollout("noted.jsonl", item("turn-1", said("commentary", "Old note")), item("turn-2", said("commentary", "Checking the tests")), "not json \"item_completed\"")
+      const old = rollout("old.jsonl", item("turn-1", said("commentary", "Old note")))
+      const strange = rollout("strange.jsonl", item("turn-2", { type: "AgentMessage", phase: "commentary", content: "changed" }))
+      const planned = rollout("plan.jsonl", item("turn-2", { type: "Plan", text: "1. Do it" }))
+
+      // Nothing: a subagent, no note in this turn, a rollout of another shape, a reply-less Stop.
+      yield* run(codex("Stop", { last_assistant_message: "sub", agent_id: "a" }))
+      yield* run(codex("PreToolUse", { tool_name: "Bash", transcript_path: old }))
+      yield* run(codex("PreToolUse", { tool_name: "Bash", transcript_path: strange }))
+      yield* run(codex("PreToolUse", { tool_name: "Bash" }))
+      // Forwarded, also where the daemon has no HC_TERMINAL_ID at all.
+      const output = yield* run(codex("UserPromptSubmit", { prompt: "Reply with ALPHA" }), null)
+      assert.strictEqual(output, "")
+      yield* run(codex("PreToolUse", { tool_name: "Bash", transcript_path: noted }))
+      yield* run(codex("PreToolUse", {
+        tool_name: "request_user_input",
+        tool_input: { questions: [{ header: "Colour", id: "colour", question: "Which?", options: [{ label: "Red", description: "r" }, { label: "Green" }] }] }
+      }))
+      yield* run(codex("Stop", { stop_hook_active: false, last_assistant_message: "ALPHA" }))
+      yield* run(codex("Stop", { stop_hook_active: false, last_assistant_message: "", transcript_path: planned }))
+
+      const from = { session: "s-1", cwd: "/home/me/api" }
+      const got = yield* messages.pipe(Stream.take(5), Stream.runCollect)
+      assert.deepStrictEqual(Array.from(got), [
+        { ...from, event: "UserPromptSubmit", text: "Reply with ALPHA" },
+        { ...from, event: "PreToolUse", text: "Checking the tests" },
+        {
+          ...from,
+          event: "PreToolUse",
+          questions: [{
+            question: "Which?",
+            header: "Colour",
+            multiSelect: false,
+            direct: true,
+            options: [{ label: "Red", description: "r" }, { label: "Green" }]
+          }]
+        },
+        { ...from, event: "Stop", text: "ALPHA" },
+        { ...from, event: "Stop", text: "**Proposed plan**\n\n1. Do it" }
+      ])
+    }).pipe(Effect.scoped))
 })

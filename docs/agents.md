@@ -2,8 +2,8 @@
 
 An agent is any program running in a herdr tab. herdr-link knows an agent from
 its `[agents.*]` entry in the config: how to start it, which emoji names it,
-and which keys answer its permission prompts. Claude Code and Grok come set
-up; adding another is configuration, not code.
+and which keys answer its permission prompts. Claude Code, Codex and
+Grok come set up; adding another is configuration, not code.
 
 ## What herdr-link uses
 
@@ -13,8 +13,8 @@ up; adding another is configuration, not code.
 | the agent's reply in the chat | the **shared hook** (below), after each turn |
 | progress on a long turn | the agent's status (`working`) for the time, and the shared hook for its latest notes |
 | typing your messages | `terminal.send`: works with any program |
-| Allow / Deny buttons | the agent's `allow` / `always` / `deny` / `trust` keys, pressed with `terminal.keys` |
-| question forms with buttons | the shared hook's `PreToolUse` of Claude Code's `AskUserQuestion` (the questions and options), then the form's keys: an option's digit, `tab`, "Type something" for your own words, `1` to submit. Without it a question shows as "⚠️ Needs you". |
+| Allow / Deny buttons | the agent's `allow` / `always` / `deny` / `trust` keys, pressed with `terminal.keys` (Codex: the keys its prompt names on screen) |
+| question forms with buttons | the shared hook's `PreToolUse` of Claude Code's `AskUserQuestion` (the questions and options), then the form's keys: an option's digit, `tab`, "Type something" for your own words, `1` to submit. Codex's questions (Plan mode) the same way. Without it a question shows as "⚠️ Needs you". |
 | starting it in a new tab | `argv`, or `template` (run as a program of that name) |
 | recognizing it in a tab | `template`, then the status's `app` (`claude-code` → `claude`), then the program's name |
 
@@ -24,10 +24,10 @@ just never shows "Done", "Needs you" or buttons.
 ## Adding one
 
 ```toml
-[agents.codex]
-argv = ["codex"]       # how a new tab starts it (or: template = "codex")
+[agents.aider]
+argv = ["aider"]       # how a new tab starts it (or: template = "aider")
 emoji = "🟦"           # a Unicode emoji: used in thread names and to pick it (🟦api)
-logo = "codex"         # optional: a custom emoji the chat adapter knows, for buttons
+logo = "aider"         # optional: a custom emoji the chat adapter knows, for buttons
 allow = ["1"]          # keys for "yes" on its permission prompt
 always = ["2"]         # optional: "yes, and don't ask again"
 deny = ["esc"]         # "no"
@@ -54,6 +54,46 @@ Verified so far (also in `config.example.toml`):
 - **Grok Build**: `3` Yes, `2` always allow this command, `4` No; `1` turns on
   always-approve for everything, so it is never used. A new folder first asks
   "do you trust this folder?" (`y`).
+- **Codex 0.180.0**: none in the config. Its prompts differ in their choices
+  and name the key of each (`1. Yes, proceed (y)`), so herdr-link reads the
+  prompt on screen and offers what is there. One it can't read gets no
+  buttons: answer it in herdr.
+
+## Codex
+
+`herdr-link setup` (and `upgrade`) sets Codex up when it is installed: an
+`[agents.codex]` section (🌀) and the hook in `~/.codex/hooks.json`
+(`$CODEX_HOME`), beside your own hooks, the file backed up once.
+
+**Codex asks you to trust the hook, once.** Until you do, its replies don't
+reach the chat, only "✅ Done". Start `codex` in a terminal: at "Hooks need
+review", review herdr-link's three (`Stop`, `PreToolUse`, `UserPromptSubmit`:
+`node '…/herdr-link-hook.mjs' --codex`) and trust them; or type `/hooks` in
+Codex. Then restart the Codex sessions that were open. herdr-link never does
+this for you; `herdr-link status` and `doctor` say whether it is done. The
+command stays the same in every version, so an upgrade doesn't ask again.
+
+What is particular to it:
+
+- **Which tab.** Codex runs the hooks of all its tabs in one background
+  process that can't say which tab a turn belongs to. herdr-link finds it by
+  the screen that shows the prompt (after a restart of the bridge, the reply).
+  When two tabs show the same new prompt in the same folder at the same
+  moment, it can't tell them apart and posts neither: you get "✅ Done", never
+  a reply in the wrong thread.
+- **Names.** The thread is named after Codex's own name for the session,
+  without the spinner and the project Codex adds (`Fix the login | my-app`). A
+  session with no name yet (new, or after `/new`) keeps the thread's name, and
+  a new name counts once it stood for 10 s: at first Codex shows your prompt.
+- **Startup questions** (trust this folder, review hooks, an update): the
+  thread says so. Under your home folder herdr-link answers the folder one
+  itself in the tabs it starts, as with Claude; the others are yours, and a
+  message sent meanwhile is refused rather than typed into the question.
+- **After a plan** (Plan mode) Codex asks "Implement this plan?". A message
+  from the chat closes that question and goes in as your answer.
+- **Your own words to a question** close the form and go in as a message.
+- **`/mode`** is for Claude tabs. In a Codex tab send `//permissions` and pick
+  in herdr, or `//plan`.
 
 ## Claude Code's permission mode
 
@@ -85,7 +125,8 @@ before each tool call; herdr-link shows the last few in the turn's status
 message. In Claude Code it also brings every prompt submitted in the tab
 (`UserPromptSubmit`): one typed at the computer is shown in the tab's thread
 (see [Desk prompts](#desk-prompts)). `herdr-link hooks install` registers it
-for Claude Code (`~/.claude/settings.json`) and Grok (`~/.grok/hooks/`).
+for Claude Code (`~/.claude/settings.json`), Codex (`~/.codex/hooks.json`,
+with `--codex`; see [Codex](#codex)) and Grok (`~/.grok/hooks/`).
 Outside herdr (no `HC_TERMINAL_ID`) the hook does nothing.
 
 Any agent with **Claude-compatible hooks** can use it as is: register the
@@ -106,7 +147,8 @@ JSON line:
 ```
 
 - `terminal`: the herdr terminal, from the `HC_TERMINAL_ID` environment
-  variable every herdr terminal has.
+  variable every herdr terminal has. Only Codex's messages lack it, and carry
+  `session` and `cwd` instead.
 - `event`: `Stop` (a turn ended; `text` is the reply), `StopFailure` (a turn
   failed; `error` says why), `Notification`, or `PreToolUse` (`text` is the
   agent's latest note, shown in the turn's progress; send it only when it
@@ -119,7 +161,7 @@ JSON line:
 
 ## Desk prompts
 
-A prompt you type into a Claude tab at the computer shows in that tab's
+A prompt you type into a Claude or Codex tab at the computer shows in that tab's
 thread as a silent message, quoted under **🖥 you** (cut at about 3500
 characters), before the turn's progress and reply, so the chat tells the
 whole conversation. What herdr-link typed itself (your chat messages, a new
@@ -175,7 +217,7 @@ reply sends that file: the line is taken out of the text, and the file (an
 absolute path or one under `~`, at most 8 MB) goes to every chat that takes
 files; the others get its path. Lines inside code blocks are left alone. An
 agent learns this from its instructions, for example a line in
-`~/.claude/CLAUDE.md`:
+`~/.claude/CLAUDE.md` or `~/.codex/AGENTS.md`:
 
 ```markdown
 To send the owner a file (a screenshot, a log), put `[file: /absolute/path]`

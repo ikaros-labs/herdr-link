@@ -4,12 +4,12 @@
  * `other` instead of failing, so a newer core never breaks the stream.
  */
 import { Effect, Schema } from "effect"
-import { Foreground, Labels, type RawEvent, Status, Terminal } from "./Methods.ts"
+import { Foreground, Labels, type RawEvent, Records, Status, Terminal } from "./Methods.ts"
 
 export type CoreEvent =
   | { readonly _tag: "snapshot"; readonly seq: number; readonly terminals: ReadonlyArray<Terminal> }
   | { readonly _tag: "created"; readonly seq: number; readonly terminal: Terminal }
-  | { readonly _tag: "status"; readonly seq: number; readonly address: string; readonly status: Status | null }
+  | { readonly _tag: "status"; readonly seq: number; readonly address: string; readonly status: Status | null; readonly records?: Terminal["records"] }
   | { readonly _tag: "title"; readonly seq: number; readonly address: string; readonly title: string }
   | { readonly _tag: "labels"; readonly seq: number; readonly address: string; readonly labels: Labels }
   | {
@@ -37,7 +37,7 @@ export type CoreEvent =
 
 const data = {
   created: Terminal,
-  status: Schema.Struct({ status: Schema.optionalKey(Schema.NullOr(Status)) }),
+  status: Schema.Struct({ status: Schema.optionalKey(Schema.NullOr(Status)), records: Schema.optionalKey(Records) }),
   title: Schema.Struct({ title: Schema.String }),
   labels: Schema.Struct({ labels: Labels }),
   foreground: Schema.NullOr(Foreground),
@@ -66,7 +66,7 @@ export const decodeEvent = (raw: RawEvent): Effect.Effect<CoreEvent> => {
       case "status":
         return needsAddress((address) =>
           decode(data.status, raw.data).pipe(
-            Effect.map((d) => ({ _tag: "status", seq, address, status: d.status ?? null }))
+            Effect.map((d) => ({ _tag: "status", seq, address, status: d.status ?? null, ...(d.records === undefined ? {} : { records: d.records }) }))
           )
         )
       case "title":

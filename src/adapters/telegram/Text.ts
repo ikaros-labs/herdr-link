@@ -148,6 +148,24 @@ export const menu = (specs: ReadonlyArray<CommandSpec>) => {
   }))
 }
 
+/**
+ * The agent a new tab or space is for, and the rest of the words: the first
+ * word when it is an agent's name (`codex fix the login`) or starts with its
+ * emoji (`🌀api`), else the first agent.
+ */
+export const agentFor = <A extends { readonly name: string; readonly emoji: string }>(
+  agents: ReadonlyArray<A>,
+  text: string
+): { readonly agent: A | undefined; readonly rest: string } => {
+  const plain = (s: string) => s.replaceAll("\uFE0F", "")
+  const trimmed = text.trim()
+  const byEmoji = agents.find((agent) => agent.emoji !== "" && plain(trimmed).startsWith(plain(agent.emoji)))
+  if (byEmoji !== undefined) return { agent: byEmoji, rest: plain(trimmed).slice(plain(byEmoji.emoji).length).trim() }
+  const [first = "", ...rest] = trimmed.split(/\s+/)
+  const byName = agents.length < 2 ? undefined : agents.find((agent) => agent.name === first.toLowerCase())
+  return byName === undefined ? { agent: agents[0], rest: trimmed } : { agent: byName, rest: rest.join(" ") }
+}
+
 /** A label short enough to share a row with another (phones cut longer ones in a row of two). */
 export const shortLabel = 10
 

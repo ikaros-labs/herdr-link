@@ -1,12 +1,21 @@
 /**
  * Installs the shared agent hook for Claude Code (`~/.claude/settings.json`,
- * backed up once) and Grok (`~/.grok/hooks/herdr-link.json`). Idempotent;
- * other hooks are left alone.
+ * backed up once), Grok (`~/.grok/hooks/herdr-link.json`) and Codex
+ * (`~/.codex/hooks.json`, backed up once). Idempotent; other hooks are left
+ * alone.
+ *
+ * Codex runs a hook only after its user trusted it, in Codex; the trust is of
+ * the exact definition at its exact place in the file, so ours is the same in
+ * every version (through the `current` link) and never moves. Whether it is
+ * trusted is only read here, from Codex's `config.toml`: granting it is the
+ * user's to do, never ours.
  */
+import { createHash } from "node:crypto"
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { hookFile } from "./paths.ts"
+import { onPath } from "./probe.ts"
 
 /** Grok's events; Claude Code also gets UserPromptSubmit (prompts typed at the computer, mirrored to the chat). */
 const events = ["Stop", "StopFailure", "Notification", "PreToolUse"] as const
@@ -16,6 +25,16 @@ const markers = ["herdr-link-hook.mjs", "herdr-bridge-hook.mjs"]
 const claudeSettings = join(homedir(), ".claude", "settings.json")
 const grokDir = join(homedir(), ".grok")
 const grokHooks = join(grokDir, "hooks", "herdr-link.json")
+/** Codex has no Notification or StopFailure; what those say is read from its status. */
+const codexEvents = { Stop: "stop", PreToolUse: "pre_tool_use", UserPromptSubmit: "user_prompt_submit" } as const
+const codexDir = process.env.CODEX_HOME || join(homedir(), ".codex")
+const codexHooks = join(codexDir, "hooks.json")
+
+/** What the user does to let the hook run. */
+export const trustSteps: ReadonlyArray<string> = [
+  "Codex runs a new hook only once you trust it: start `codex` in a terminal; at \"Hooks need review\", review herdr-link's three (or trust all, if you know them all)",
+  "No such question? Type /hooks in Codex and trust them there. Then restart the Codex sessions already open"
+]
 
 interface Hook {
   readonly type?: string
@@ -58,6 +77,9 @@ export const install = (remove = false, options: { readonly hook?: string; reado
     writeFileSync(claudeSettings, `${JSON.stringify(settings, null, 2)}\n`)
     done.push(`Claude Code: ${claudeSettings} (backup: settings.json.before-herdr-link)`)
   }
+  if (codexInstalled() && (!remove || existsSync(codexHooks)) && writeCodex(hook, remove)) {
+    done.push(`Codex: ${codexHooks}${existsSync(`${codexHooks}.before-herdr-link`) ? " (backup: hooks.json.before-herdr-link)" : ""}`)
+  }
   rmSync(join(grokDir, "hooks", "herdr-bridge.json"), { force: true }) // the old name
   if (remove) {
     rmSync(grokHooks, { force: true })
@@ -70,7 +92,78 @@ export const install = (remove = false, options: { readonly hook?: string; reado
   return done
 }
 
-/** Which agents have the hook, pointing at this install. */
+export const codexInstalled = () => existsSync(codexDir) || onPath("codex")
+
+const codexEntry = (hook: string) => ({ type: "command", command: `node '${hook}' --codex`, timeout: 10 })
+
+type CodexFile = { hooks?: Record<string, ReadonlyArray<Group>> }
+const readCodex = (): CodexFile => existsSync(codexHooks) ? JSON.parse(readFileSync(codexHooks, "utf8")) : {}
+
+/** Our hooks in Codex's file for an event, with their places. */
+const ourCodex = (file: CodexFile, event: string) =>
+  (file.hooks?.[event] ?? []).flatMap((group, g) =>
+    (group.hooks ?? []).flatMap((hook, h) => isOurs(hook) ? [{ group: g, handler: h, hook, matcher: (group as { matcher?: unknown }).matcher }] : [])
+  )
+
+/** Exactly our definition, once. */
+const codexCurrent = (file: CodexFile, event: string, hook: string) => {
+  const ours = ourCodex(file, event)
+  return ours.length === 1 && ours[0]!.matcher === undefined && JSON.stringify(ours[0]!.hook) === JSON.stringify(codexEntry(hook))
+}
+
+/** Adds or removes ours; false when there was nothing to do. A right one is left where it is (its trust is tied to its place). */
+const writeCodex = (hook: string, remove: boolean) => {
+  const file = readCodex()
+  const names = Object.keys(codexEvents)
+  if (names.every((event) => remove ? ourCodex(file, event).length === 0 : codexCurrent(file, event, hook))) return false
+  const hooks: Record<string, ReadonlyArray<Group>> = { ...file.hooks }
+  for (const event of names) {
+    if (!remove && codexCurrent(file, event, hook)) continue
+    const groups = [...withoutOurs(hooks[event]), ...(remove ? [] : [{ hooks: [codexEntry(hook)] }])]
+    if (groups.length === 0) delete hooks[event]
+    else hooks[event] = groups
+  }
+  mkdirSync(codexDir, { recursive: true })
+  const backup = `${codexHooks}.before-herdr-link`
+  if (existsSync(codexHooks) && !existsSync(backup)) copyFileSync(codexHooks, backup)
+  writeFileSync(codexHooks, `${JSON.stringify({ ...file, hooks }, null, 2)}\n`)
+  return true
+}
+
+/** The hash Codex records for a trusted hook: of its definition, keys sorted. */
+export const codexTrustHash = (event: string, hook: { readonly command: string; readonly timeout: number }) =>
+  `sha256:${createHash("sha256").update(JSON.stringify({
+    event_name: event,
+    hooks: [{ async: false, command: hook.command, timeout: hook.timeout, type: "command" }]
+  })).digest("hex")}`
+
+/** Whether Codex's config says the user trusted ours, as it is now. */
+const codexTrusted = (file: CodexFile, hook: string) => {
+  const config = join(codexDir, "config.toml")
+  const text = existsSync(config) ? readFileSync(config, "utf8") : ""
+  return Object.entries(codexEvents).every(([event, name]) => {
+    const [ours] = ourCodex(file, event)
+    if (ours === undefined) return false
+    const key = JSON.stringify(`${codexHooks}:${name}:${ours.group}:${ours.handler}`)
+    // `[hooks.state."<key>"]` and its lines, or `"<key>" = { … }`.
+    const at = [`[hooks.state.${key}]`, `${key} = {`].map((start) => text.indexOf(start)).find((index) => index >= 0)
+    if (at === undefined) return false
+    const rest = text.slice(at + key.length)
+    const state = rest.slice(0, /\n\s*(\[|")/.exec(rest)?.index)
+    return state.includes(codexTrustHash(name, codexEntry(hook))) && !/enabled\s*=\s*false/.test(state)
+  })
+}
+
+const codexStatus = (hook: string) => {
+  if (!codexInstalled()) return "absent"
+  const file = readCodex()
+  const names = Object.keys(codexEvents)
+  if (names.every((event) => ourCodex(file, event).length === 0)) return "missing"
+  if (!names.every((event) => codexCurrent(file, event, hook))) return "stale"
+  return codexTrusted(file, hook) ? "ok" : "untrusted"
+}
+
+/** Which agents have the hook, pointing at this install (`untrusted`: Codex has it, its user has not allowed it yet). */
 export const status = (hook = hookFile) => {
   const claude = existsSync(claudeSettings)
     ? (() => {
@@ -95,5 +188,5 @@ export const status = (hook = hookFile) => {
     })()
     ? "ok"
     : "stale"
-  return { claude, grok } as const
+  return { claude, grok, codex: codexStatus(hook) } as const
 }

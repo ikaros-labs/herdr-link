@@ -159,4 +159,20 @@ describe("CoreLayout", () => {
     assert.isFalse(CoreLayout.trustable("/home/meow", "/home/me"))
     assert.isFalse(CoreLayout.trustable("/tmp", "/home/me"))
   })
+
+  it.live("answers Codex's folder question with enter when the cursor is on Trust", () =>
+    Effect.gen(function*() {
+      const screen = "  Trust this folder?\n\n› 1. Trust and continue\n  2. Quit\n\n  Press enter to continue"
+      const fake = fakeCore({ screen })
+      const app = yield* CoreLayout.make(fake.core, options)
+      yield* app.newSpace({ name: "zz", folder: "/home/me/zz", tab: "codex", argv: ["codex"] })
+      assert.deepStrictEqual(fake.calls.filter((c) => c.method === "terminal.keys").map((c) => c.params.keys), [["enter"]])
+      // Not outside home, and never the hooks question.
+      for (const [folder, shown] of [["/srv/x", screen], ["/home/me/zz", "  Hooks need review\n› 1. Review hooks\n  2. Trust all and continue"]] as const) {
+        const other = fakeCore({ screen: shown })
+        const layout = yield* CoreLayout.make(other.core, options)
+        yield* layout.newSpace({ name: "zz", folder, tab: "codex", argv: ["codex"] })
+        assert.isFalse(other.calls.some((c) => c.method === "terminal.keys"))
+      }
+    }).pipe(Effect.scoped))
 })

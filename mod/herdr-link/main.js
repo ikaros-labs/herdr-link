@@ -140,7 +140,7 @@ export default class HerdrLink extends View {
         parts.push(div().text_color(a.connected ? t.muted : t.blocked).child(`${label(a.name)} ${a.connected ? "✓" : "✗"}`));
       }
       if (Object.values(s.hooks ?? {}).some((h) => h !== "ok" && h !== "absent")) {
-        parts.push(div().text_color(t.blocked).child("hooks need updating"));
+        parts.push(div().text_color(t.blocked).child(s.hooks.codex === "untrusted" ? "Codex hooks need your trust" : "hooks need updating"));
       }
     }
     // The panel opens under the bar. "pointer" would be wrong here: the app knows the pointer
@@ -224,7 +224,6 @@ export default class HerdrLink extends View {
     });
 
     const hooks = Object.entries(s?.hooks ?? {}).filter(([, h]) => h !== "absent");
-    const hooksOk = hooks.every(([, h]) => h === "ok");
 
     return v_flex().id("herdr-link-panel").size_full().min_h(0).p(14).gap(4).bg(t.popover).text_size(12.5).text_color(t.muted)
       .child(h_flex().items_center().gap(8)
@@ -241,8 +240,8 @@ export default class HerdrLink extends View {
       .children(adapters.length > 0 ? adapters : [div().child("No adapters in the config")])
       .when(hooks.length > 0, (el) =>
         el.child(heading("AGENT HOOKS")).child(row(
-          div().child(hooks.map(([agent, h]) => `${label(agent)} ${h === "ok" ? "✓" : h}`).join(" · ")),
-          hooksOk ? div() : button("hooks", "Update", (cx) => this.run(["hooks", "install"], cx, "updating…", "Hooks"), true),
+          div().child(hooks.map(([agent, h]) => `${label(agent)} ${h === "ok" ? "✓" : h === "untrusted" ? "not trusted yet (/hooks in Codex)" : h}`).join(" · ")),
+          hooks.every(([, h]) => h === "ok" || h === "untrusted") ? div() : button("hooks", "Update", (cx) => this.run(["hooks", "install"], cx, "updating…", "Hooks"), true),
         )))
       .child(h_flex().pt(10).gap(6)
         .child(button("restart", "Restart", (cx) => this.run(["service", "restart"], cx, "restarting…")))

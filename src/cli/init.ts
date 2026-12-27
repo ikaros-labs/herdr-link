@@ -16,7 +16,7 @@ const portalSteps = [
   "Create the bot at https://discord.com/developers/applications:",
   "  1. New Application. On Installation, set Install Link to None.",
   "  2. Bot: turn off Public Bot, turn on Message Content Intent, Reset Token and copy it.",
-  "  (Optional: upload your agents' logos under Emojis, named claude and grok.)"
+  "  (Optional: upload your agents' logos under Emojis, named claude, codex and grok.)"
 ]
 
 export const init = async () => {
@@ -130,7 +130,7 @@ export const init = async () => {
   step("3. Agents")
   const agents = Config.knownAgentNames.filter((name) => Probe.onPath(name))
   const shell = basename(process.env.SHELL || "/bin/sh")
-  ok(`${[...agents, "shell"].join(", ")}${agents.length === 0 ? " (no claude or grok on PATH)" : ""}`)
+  ok(`${[...agents, "shell"].join(", ")}${agents.length === 0 ? " (no claude, codex or grok on PATH)" : ""}`)
 
   step("4. Config")
   const write = !existsSync(configFile) || (await confirm(`  ${configFile} exists. Replace it?`, false))
@@ -146,9 +146,10 @@ export const init = async () => {
   ok(`${envFile} (only you can read it)`)
 
   step("5. Agent hooks (their replies reach the chat through them)")
-  if (await confirm("  Install them for Claude Code and Grok?")) {
+  if (await confirm("  Install them for Claude Code, Codex and Grok (those you have)?")) {
     for (const line of Hooks.install()) ok(line)
     note("Restart running agent sessions to pick them up.")
+    if (Hooks.status().codex === "untrusted") for (const line of Hooks.trustSteps) note(line)
   } else note("Later: herdr-link hooks install")
 
   step("6. Run it")

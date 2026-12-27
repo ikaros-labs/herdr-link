@@ -13,7 +13,9 @@ export const docName = "herdr-link"
 
 const ThreadEntry = Schema.Struct({
   thread: Schema.String,
-  emoji: Schema.optionalKey(Schema.String)
+  emoji: Schema.optionalKey(Schema.String),
+  /** Codex tabs: the name it was given last, kept while the session has no name (a new one, `/new`). */
+  label: Schema.optionalKey(Schema.String)
 })
 
 /** A thread whose tab was closed in herdr, kept for a while in the archive room. */

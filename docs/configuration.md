@@ -70,7 +70,7 @@ one here, and applies at once, without a restart, until **Reset to config**.
 | key | |
 | --- | --- |
 | `ack` | how your message to an agent is acknowledged: `message` (default) posts a silent "⏳ on it…" reply that becomes the turn's progress message and is deleted when the turn ends, so the reply (or a prompt) comes as a new message that pushes; `reaction` puts 👀 on it; `none` posts nothing until the reply. |
-| `mirror` | `on` (default): a prompt typed into a Claude tab at the computer shows in its thread, quoted, silent ([desk prompts](agents.md#desk-prompts)); a prompt with `<`, `\\` or a backtick goes as a code block, verbatim; `off`: not shown. |
+| `mirror` | `on` (default): a prompt typed into a Claude or Codex tab at the computer shows in its thread, quoted, silent ([desk prompts](agents.md#desk-prompts)); a prompt with `<`, `\\` or a backtick goes as a code block, verbatim; `off`: not shown. |
 | `claude_mode` | `--permission-mode` for the Claude tabs herdr-link starts: `default` (no flag: Claude's own settings decide), `bypassPermissions`, `acceptEdits`, `manual`, `plan` (also `auto`, `dontAsk`). Not added when the agent's `argv` already passes `--permission-mode` or `--dangerously-skip-permissions`. |
 | `claude_model` | `--model` for those tabs: `default` (no flag), an alias `claude --help` documents (`fable`, `opus`, `sonnet`) or a full model name. Not added when `argv` already passes `--model`. |
 | `topics` | Telegram: `tab` (default) gives every tab a forum topic of its own, `<space> · <tab>`; `space` gives every space one topic with its tabs inside. Changing it restarts the adapter, which makes the new topics first and then deletes the old ones (General and topics herdr-link didn't make are never touched). |

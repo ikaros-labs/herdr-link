@@ -13,17 +13,20 @@
  * A program that is not a path is looked up on PATH (and `~/.local/bin`),
  * else in the login shell: herdr-core starts programs without the user's
  * shell setup. Claude Code asks "trust this folder?" in a folder it has not
- * seen; under the home folder (never the home folder itself) that is
- * answered yes before the tab appears.
+ * seen, and so does Codex; under the home folder (never the home folder
+ * itself) that is answered yes before the tab appears. Codex's other startup
+ * dialogs (hooks to review, an update) are the owner's: a first task waits
+ * for them, as its Enter would answer them.
  */
-import { Duration, Effect, type Scope } from "effect"
+import { Duration, Effect, Schedule, type Scope } from "effect"
 import { execFileSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { accessSync, constants, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { delimiter, isAbsolute, join, relative, resolve } from "node:path"
+import { startupDialog } from "../bridge/Codex.ts"
 import type { HerdrApp } from "./HerdrApp.ts"
-import type { HerdrCore } from "./HerdrCore.ts"
+import type { CoreError, HerdrCore } from "./HerdrCore.ts"
 import { docName } from "./Spaces.ts"
 
 /** Tries of a document write that keeps meeting someone else's write. */
@@ -70,15 +73,29 @@ export const tabWith = (name: string, terminal: string): TabDoc => {
   return { id, name, root: { type: "row", id, children: [{ type: "block", id: newId("pb"), content: { terminal } }] } }
 }
 
-/** Keys that answer Claude Code's "trust this folder?" with yes, when the screen shows it. */
+/**
+ * A `terminal.send` tried again while herdr says the terminal is still
+ * drawing its start (Codex's animation; nothing was typed then).
+ */
+export const whenSettled = <A>(send: Effect.Effect<A, CoreError>, times: number) =>
+  send.pipe(Effect.retry({
+    times,
+    schedule: Schedule.spaced(Duration.millis(500)),
+    while: (error) => error.kind === "unavailable" && error.message.includes("still starting")
+  }))
+
+/** How long a first task waits for the owner to answer a startup dialog of its agent. */
+const dialogWithin = Duration.minutes(30)
+
+/** Keys that answer Claude Code's or Codex's "trust this folder?" with yes, when the screen shows it. */
 export const trustKeys = (screen: string): ReadonlyArray<string> | undefined => {
   if (!/trust (this|the files in this) folder/i.test(screen)) return undefined
-  const cursor = screen.split("\n").find((line) => line.trimStart().startsWith("❯"))
+  const cursor = screen.split("\n").find((line) => line.trimStart().startsWith("❯") || /^\s*›\s*\d\./.test(line))
   // No cursor yet (the dialog still drawing): press nothing rather than guess; "No, exit" ends the agent.
   if (cursor === undefined) return undefined
   // One key a look: down until the cursor is seen on Yes, enter only then (keys sent together
   // can reach the dialog as one chunk, the enter before the down: "No, exit").
-  return /\byes\b/i.test(cursor) ? ["enter"] : ["down"]
+  return /\byes\b|\btrust and continue\b/i.test(cursor) ? ["enter"] : ["down"]
 }
 
 /** Under the home folder, not the home folder itself. */
@@ -158,7 +175,8 @@ export const make = Effect.fnUntraced(function*(
 
   const status = (terminal: string) =>
     core.call("terminal.get", { terminal }).pipe(
-      Effect.map((t) => t.state === "live" ? t.status?.state : "finished"),
+      // A startup dialog of Codex's has a record only: no status until it is answered.
+      Effect.map((t) => t.state === "live" ? t.status?.state ?? (startupDialog(t.records) === undefined ? undefined : "blocked") : "finished"),
       Effect.orElseSucceed(() => "finished" as string | undefined)
     )
 
@@ -215,12 +233,34 @@ export const make = Effect.fnUntraced(function*(
       Effect.catch((error) => Effect.logWarning(`cannot label ${terminal}: ${error.message}`))
     )
 
+  /** Waits while a startup dialog of Codex's is open; fails when it stays so. */
+  const afterDialog = (terminal: string) =>
+    Effect.gen(function*() {
+      const open = core.call("terminal.get", { terminal }).pipe(
+        Effect.map((t) => t.state === "live" ? startupDialog(t.records) : undefined),
+        Effect.orElseSucceed(() => undefined)
+      )
+      if ((yield* open) === undefined) return
+      yield* Effect.logInfo(`${terminal}: the first task waits for a startup dialog`)
+      const until = Date.now() + Duration.toMillis(dialogWithin)
+      while (Date.now() < until) {
+        yield* Effect.sleep(poll)
+        // Answered: one dialog may follow another, then the agent gets ready.
+        if ((yield* open) === undefined) {
+          yield* settle(terminal, false, readyWithin)
+          if ((yield* open) === undefined) return
+        }
+      }
+      return yield* Effect.fail(new Error("its startup dialog was not answered"))
+    })
+
   /** The first message, once the agent is idle (or after a minute anyway), in the background. */
   const sendTask = (terminal: string, task: string | undefined) =>
     task === undefined || task.trim() === ""
       ? Effect.void
       : settle(terminal, false, taskWithin).pipe(
-        Effect.andThen(core.call("terminal.send", { terminal, text: task })),
+        Effect.andThen(afterDialog(terminal)),
+        Effect.andThen(whenSettled(core.call("terminal.send", { terminal, text: task }), 60)),
         Effect.catch((error) => Effect.logWarning(`cannot send the first task to ${terminal}: ${error.message}`)),
         Effect.forkIn(scope),
         Effect.asVoid

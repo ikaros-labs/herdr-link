@@ -11,7 +11,7 @@ import type { Mode } from "./Topics.ts"
 export const ownSpecs: ReadonlyArray<CommandSpec> = [
   {
     name: "tab new",
-    description: "Open another Claude tab in this space",
+    description: "Open another agent tab in this space (start with an agent's name to pick it)",
     options: [
       { name: "name", description: "The tab's name", type: "string", required: false },
       { name: "task", description: "Its first message", type: "string", required: false }
@@ -69,14 +69,14 @@ export const helpText = (bridge: ReadonlyArray<CommandSpec>, where: "topic" | "e
       where === "topic" ? "**This topic is a tab**: everything you write here goes to its agent" : "**Every tab has its own topic** (`space · tab`): what you write there goes to its agent",
       ...topic,
       "• /tab alone gives buttons; closing the topic closes the tab, and its topic is deleted (`closed` in /settings: or archived 7 days)",
-      "• `//exit`, `//help`: send the command to Claude instead of the bot",
+      "• `//exit`, `//help`: send the command to the agent instead of the bot",
       "• Buttons under a prompt (🔐 Allow / Allow always / Deny) answer the agent"
     ]
     return (where === "topic" ? [...tabs, "", ...spaces] : [...spaces, "", ...tabs]).join("\n")
   }
   const spaces = [
     "**Spaces**: just send /space for buttons: make one (folder, then name, then 💬 Open), close one, list them",
-    "• A new topic in the group = a new space with Claude, in `~/<name>` (made if missing)",
+    "• A new topic in the group = a new space with an agent, in `~/<name>` (made if missing)",
     ...anywhere,
     settings
   ]
@@ -85,7 +85,7 @@ export const helpText = (bridge: ReadonlyArray<CommandSpec>, where: "topic" | "e
     ...topic,
     "• A plain message → the tab you last replied to, else the most recently active one",
     "• Swipe-reply to a tab's message → that tab",
-    "• `//exit`, `//help`: send the command to Claude instead of the bot",
+    "• `//exit`, `//help`: send the command to the agent instead of the bot",
     "• Buttons under a prompt (🔐 Allow / Allow always / Deny) answer the agent"
   ]
   return (where === "topic" ? [...tabs, "", ...spaces] : [...spaces, "", ...tabs]).join("\n")

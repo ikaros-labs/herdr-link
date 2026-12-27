@@ -30,7 +30,7 @@
  * Everything runs in one loop over the merged core and chat events, so the
  * state needs no locks.
  */
-import { Clock, Deferred, Duration, Effect, Queue, Result as Res, Stream } from "effect"
+import { Clock, Deferred, Duration, Effect, Queue, Result as Res, type Scope, Stream } from "effect"
 import { mkdirSync, statSync } from "node:fs"
 import { stat } from "node:fs/promises"
 import { homedir } from "node:os"
@@ -40,6 +40,7 @@ import type { Agent, Settings as ConfigSettings } from "../Config.ts"
 import type { CoreEvent } from "../core/Events.ts"
 import type { HerdrApp } from "../core/HerdrApp.ts"
 import { CoreError, type HerdrCore } from "../core/HerdrCore.ts"
+import { whenSettled } from "../core/CoreLayout.ts"
 import type { Terminal } from "../core/Methods.ts"
 import * as Spaces from "../core/Spaces.ts"
 import type { Action, Attachment, Capabilities, OutgoingFile, Place } from "../protocol/Chat.ts"
@@ -49,6 +50,7 @@ import { folderName } from "../protocol/Names.ts"
 import type { AdapterToBridge, Params, Result } from "../protocol/Methods.ts"
 import { RpcError } from "../protocol/Peer.ts"
 import type { HookMessage, Question } from "./Hooks.ts"
+import * as Codex from "./Codex.ts"
 import * as Labels from "./Labels.ts"
 import * as Modes from "./Modes.ts"
 import * as Questions from "./Questions.ts"
@@ -74,6 +76,15 @@ const formSettle = Duration.millis(400)
 const showProgressAfter = 45_000
 /** A turn's "on it…" reply that never saw the agent work is taken back after this long. */
 const placeholderTimeout = 60_000
+/** A Codex title must hold this long: it is the raw prompt for a few seconds before Codex names the thread. */
+const codexTitleSettle = 10_000
+/** How long a Codex session's terminal is looked for, and how often its screen is read meanwhile. */
+const findTerminalFor = 4000
+const findTerminalEvery = Duration.millis(250)
+/** A turn that began at most this long before a prompt's hook is that prompt's. */
+const turnBegan = 5000
+/** An approval prompt is drawn a moment after its status. */
+const approvalSettle = Duration.millis(400)
 /** The agent's latest notes shown in it, and their length. */
 const keptNotes = 3
 const maxNote = 160
@@ -358,9 +369,39 @@ export const run = Effect.fnUntraced(function*(options: {
     const known = tab.terminals.map((address) => terminals.get(address)).filter((t) => t !== undefined)
     return known.find((t) => agentOf(agents, t) !== undefined) ?? known[0]
   }
+  /** The projects a Codex title may end with, by folder (looked up on disk once). */
+  const projects = new Map<string, ReadonlyArray<string>>()
+  /** The name of a Codex terminal's thread, if it has one yet. */
+  const codexName = (terminal: Terminal) => {
+    const folders = [
+      terminal.foreground?.cwd ?? terminal.cwd,
+      terminal.cwd,
+      ...[...sessions.values()].filter((s) => s.terminal === terminal.address && s.cwd !== undefined).map((s) => s.cwd!)
+    ]
+    const names = folders.flatMap((folder) => {
+      const names = projects.get(folder) ?? Codex.projectNames(folder)
+      projects.set(folder, names)
+      return names
+    })
+    return Codex.threadName(terminal.title ?? "", names)
+  }
+  /** Codex terminals whose title just changed, and when it counts as settled. */
+  const settling = new Map<string, number>()
+  /**
+   * When the tab's thread should keep the name it has: a Codex session with no
+   * name yet (new, `/new`), or whose name is only a moment old (`until`).
+   */
+  const keepsName = (tab: Spaces.Tab, label: Labels.Label, now: number): { readonly until?: number } | undefined => {
+    const terminal = mainTerminal(tab)
+    if (label.explicit || terminal === undefined || !Codex.isCodexTerminal(terminal)) return undefined
+    const until = settling.get(terminal.address)
+    if (until !== undefined && until > now) return { until }
+    return codexName(terminal) === undefined ? {} : undefined
+  }
   /** What the tab is called in the chat: a name given in herdr, else its terminal's title, else its place. */
   const labelOf = (tab: Spaces.Tab): Labels.Label => {
-    const terminal = mainTerminal(tab)
+    const known = mainTerminal(tab)
+    const terminal = known !== undefined && Codex.isCodexTerminal(known) ? { ...known, title: codexName(known) ?? "" } : known
     return Labels.tabLabel({
       tabName: tab.named ? tab.name : "",
       fallback: tab.name,
@@ -449,11 +490,15 @@ export const run = Effect.fnUntraced(function*(options: {
           const entry = threads[tab.id]
           const emoji = emojiOfTab(tab) ?? entry?.emoji
           // A title change waits for the thread's rename window; a name given in herdr goes at once.
-          const wanted = labelOf(tab)
+          const now = yield* Clock.currentTimeMillis
+          const current = labelOf(tab)
+          const kept = entry?.label === undefined ? undefined : keepsName(tab, current, now)
+          if (kept?.until !== undefined) yield* retitleAt(kept.until)
+          const wanted = kept === undefined ? current : { label: entry!.label!, explicit: false }
           const key = `${adapter}\0${tab.id}`
           const decided = entry === undefined
             ? { name: wanted.label }
-            : renames.decide(key, wanted.label, wanted.explicit, yield* Clock.currentTimeMillis)
+            : renames.decide(key, wanted.label, wanted.explicit, now)
           if (decided.due !== undefined) yield* retitleAt(decided.due)
           const label = decided.name
           const result = yield* chat.call(adapter, "thread.ensure", {
@@ -466,7 +511,12 @@ export const run = Effect.fnUntraced(function*(options: {
           })
           // Making a thread is no rename: its first title may follow at once.
           if (result.created) renames.created(key, label)
-          threads[tab.id] = emoji === undefined ? { thread: result.thread } : { thread: result.thread, emoji }
+          const main = mainTerminal(tab)
+          threads[tab.id] = {
+            thread: result.thread,
+            ...(emoji === undefined ? {} : { emoji }),
+            ...(main !== undefined && Codex.isCodexTerminal(main) && label !== "" ? { label } : {})
+          }
           if (result.thread !== entry?.thread) yield* persist
         }
       }
@@ -719,6 +769,8 @@ export const run = Effect.fnUntraced(function*(options: {
     readonly text: string
     /** A "trust this folder?" question (Grok): only the agent's `trust` keys answer it. */
     readonly trust: boolean
+    /** Codex: the key each choice names on screen, instead of the agent's configured ones. */
+    readonly approval?: Codex.Approval
     readonly posted: ReadonlyArray<Posted>
   }
   const prompts = new Map<string, Prompt>()
@@ -740,15 +792,37 @@ export const run = Effect.fnUntraced(function*(options: {
     return config?.[choice]
   }
 
+  /**
+   * Codex's prompt is read from its screen: its status has no text, and which
+   * choices there are (and their keys) varies. One it can't read gets no
+   * buttons rather than a key that might mean something else.
+   */
   const openPrompt = (address: string, status: Terminal["status"]) =>
+    Effect.gen(function*() {
+      if (status?.app !== "codex") return yield* postPrompt(address, status)
+      yield* Effect.sleep(approvalSettle).pipe(
+        Effect.andThen(Queue.offer(later, { from: "approval", address })),
+        Effect.forkScoped
+      )
+    })
+
+  const codexPrompt = (address: string) =>
+    Effect.gen(function*() {
+      const status = terminals.get(address)?.status
+      if (status?.state !== "blocked" || status.kind !== "permission") return
+      const screen = yield* core.call("terminal.read", { terminal: address }).pipe(Effect.option)
+      yield* postPrompt(address, status, screen._tag === "None" ? undefined : Codex.approval(screen.value.text))
+    })
+
+  const postPrompt = (address: string, status: Terminal["status"], approval?: Codex.Approval) =>
     Effect.gen(function*() {
       const open = prompts.get(address)
       if (open !== undefined) return
       const id = nextPrompt++
       const trust = isTrustQuestion(status?.msg)
-      const text = speaker(address, `🔐 Permission: ${status?.msg ?? "the agent asks for permission"}`)
+      const text = speaker(address, `🔐 Permission: ${approval?.text ?? status?.msg ?? "the agent asks for permission"}`)
       const actions: Array<Action> = (["allow", "always", "deny"] as const)
-        .filter((choice) => keysFor(address, choice, trust) !== undefined)
+        .filter((choice) => (status?.app === "codex" ? approval?.[choice] : keysFor(address, choice, trust)) !== undefined)
         .map((choice) => ({
           id: ActionId.make(`prompt:${id}:${choice}`),
           label: trust ? "Trust" : choices[choice].label,
@@ -756,7 +830,7 @@ export const run = Effect.fnUntraced(function*(options: {
         }))
       const note = actions.length === 0 ? "\n(answer it in herdr)" : trust ? "\n(to refuse, answer it in herdr)" : ""
       const posted = yield* postToTab(address, `${text}${note}`, actions)
-      prompts.set(address, { id, address, text, trust, posted })
+      prompts.set(address, { id, address, text, trust, posted, ...(approval === undefined ? {} : { approval }) })
     })
 
   const closePrompt = (prompt: Prompt, outcome: string) =>
@@ -781,7 +855,8 @@ export const run = Effect.fnUntraced(function*(options: {
           Effect.ignore
         )
       }
-      const keys = keysFor(prompt.address, choice, prompt.trust)
+      const own = prompt.approval?.[choice]
+      const keys = prompt.approval === undefined ? keysFor(prompt.address, choice, prompt.trust) : own === undefined ? undefined : [own]
       if (keys === undefined) return
       yield* core.call("terminal.keys", { terminal: prompt.address, keys: [...keys] }).pipe(
         Effect.andThen(closePrompt(prompt, choices[choice].outcome)),
@@ -1126,6 +1201,42 @@ export const run = Effect.fnUntraced(function*(options: {
     }).pipe(Effect.ignore)
 
   /**
+   * Why nothing may be typed into this Codex now: a dialog is in place of its
+   * composer, and the message's Enter would answer it. The one after a plan is
+   * closed first (`esc`: keep planning), as the message is the owner's answer.
+   */
+  const codexDialog = (address: string) =>
+    Effect.gen(function*() {
+      const terminal = terminals.get(address)
+      if (terminal === undefined || !Codex.isCodexTerminal(terminal) || terminal.status?.state === "blocked") return undefined
+      const startup = Codex.startupDialog(terminal.records)
+      if (startup !== undefined) return `${Codex.startupText(startup)} Your message was not sent.`
+      const screen = yield* core.call("terminal.read", { terminal: address }).pipe(Effect.option)
+      const dialog = screen._tag === "None" ? undefined : Codex.openDialog(screen.value.text)
+      if (dialog === "plan") {
+        yield* core.call("terminal.keys", { terminal: address, keys: ["esc"] })
+        yield* Effect.sleep(formSettle)
+        return undefined
+      }
+      return dialog === undefined
+        ? undefined
+        : "⚠️ Codex shows a choice on its screen; answer it in herdr first (`/screen` shows it). Your message was not sent."
+    })
+
+  /** The startup dialog each terminal's owner was already told about. */
+  const toldStartup = new Map<string, string>()
+  /** Says once that a Codex tab waits on a startup dialog (its status says nothing then). */
+  const tellStartup = (address: string) =>
+    Effect.gen(function*() {
+      const terminal = terminals.get(address)
+      const dialog = terminal === undefined || terminal.state !== "live" ? undefined : Codex.startupDialog(terminal.records)
+      if (dialog === undefined) return void toldStartup.delete(address)
+      if (toldStartup.get(address) === dialog) return
+      const posted = yield* postToTab(address, speaker(address, Codex.startupText(dialog)))
+      if (posted.length > 0) toldStartup.set(address, dialog)
+    })
+
+  /**
    * Types the owner's message (and files) into a terminal, then acknowledges
    * it as the `ack` setting says: a reply that becomes the turn's progress
    * message (`message`), 👀 (`reaction`), or nothing (`none`).
@@ -1137,11 +1248,15 @@ export const run = Effect.fnUntraced(function*(options: {
     message: string
   ) =>
     Effect.gen(function*() {
+      const dialog = yield* codexDialog(terminal)
+      if (dialog !== undefined) {
+        return yield* chat.call(adapter, "message.post", { place: params.place, text: dialog, replyTo: params.message }).pipe(Effect.ignore)
+      }
       const files = yield* Effect.forEach(params.attachments, (a) => putAttachment(terminal, a))
       const text = [message.trim(), ...files.map((f) => `[file: ${f}]`)].filter((p) => p !== "").join("\n")
       if (text === "") return
       typedByUs(terminal, text)
-      yield* core.call("terminal.send", { terminal, text })
+      yield* whenSettled(core.call("terminal.send", { terminal, text }), 10)
       const ack = setting("ack")
       if (ack === "none") return
       // A program that is no agent never reports a turn: 👀 is all it can get.
@@ -1273,7 +1388,8 @@ export const run = Effect.fnUntraced(function*(options: {
       )
       if (created?.tab === undefined) return
       // Named after the tab already (no rename): its first title may rename it at once.
-      renames.created(`${adapter}\0${created.tab}`, tabName.trim())
+      const label = tabName.trim() || (Codex.isCodexAgent(agent) ? agentName : "")
+      renames.created(`${adapter}\0${created.tab}`, label)
       // Link the thread before the layout change arrives, so the sync reuses it.
       const s = yield* loadStore
       const state = s.state()
@@ -1281,7 +1397,7 @@ export const run = Effect.fnUntraced(function*(options: {
       yield* s.save({
         adapters: {
           ...state.adapters,
-          [adapter]: { ...mine, threads: { ...mine.threads, [created.tab]: { thread, emoji: agent.emoji } } }
+          [adapter]: { ...mine, threads: { ...mine.threads, [created.tab]: { thread, emoji: agent.emoji, ...(Codex.isCodexAgent(agent) ? { label } : {}) } } }
         }
       })
       if (quiet) return
@@ -1469,7 +1585,7 @@ export const run = Effect.fnUntraced(function*(options: {
         ? undefined
         : agent === undefined
         ? { thread }
-        : { thread, emoji: agent.emoji }
+        : { thread, emoji: agent.emoji, ...(Codex.isCodexAgent(agent) ? { label: tabName!.trim() } : {}) }
       yield* s.save({
         adapters: {
           ...state.adapters,
@@ -1708,6 +1824,9 @@ export const run = Effect.fnUntraced(function*(options: {
       const agent = terminal === undefined ? undefined : agentOf(agents, terminal)
       const app = terminal?.status?.app ?? ""
       const claude = (agent !== undefined && isClaude(agents[agent]!)) || app.startsWith("claude")
+      if (terminal !== undefined && Codex.isCodexTerminal(terminal)) {
+        return { problem: "/mode switches Claude's modes; this tab runs Codex. Use Codex's own command: send `//permissions` here and pick in herdr (`//plan` for Plan mode). No keys pressed." } as const
+      }
       if (!claude) return { problem: "/mode works in Claude tabs; this tab runs something else. No keys pressed." } as const
       return { address } as const
     })
@@ -1981,7 +2100,100 @@ export const run = Effect.fnUntraced(function*(options: {
       return entry !== undefined && !entry.working ? Effect.void : finishProgress(address, state)
     })
 
-  const onHook = (message: HookMessage) => {
+  // Codex sessions: which terminal each one is in (see `Codex.ts`: its hooks can't say).
+
+  interface Session {
+    /** Where its latest prompt was seen; undefined when it couldn't be told. */
+    readonly terminal: string | undefined
+    readonly cwd?: string
+  }
+  const sessions = new Map<string, Session>()
+  /** When each terminal's current turn began, if it was seen to. */
+  const workingSince = new Map<string, number>()
+  /** A session's messages are resolved one after another, in the order they came. */
+  const lastOf = new Map<string, Deferred.Deferred<void>>()
+
+  /** The Codex terminals whose screen `shows` it and which `may` be it; in the session's folder when that decides. */
+  const terminalsShowing = (
+    message: HookMessage,
+    may: (terminal: Terminal) => boolean,
+    shows: (screen: string) => boolean
+  ) =>
+    Effect.gen(function*() {
+      const found: Array<Terminal> = []
+      for (const terminal of [...terminals.values()]) {
+        if (terminal.state !== "live" || !Codex.isCodexTerminal(terminal) || !may(terminal)) continue
+        const screen = yield* core.call("terminal.read", { terminal: terminal.address }).pipe(Effect.option)
+        if (screen._tag === "Some" && shows(screen.value.text)) found.push(terminal)
+      }
+      if (found.length < 2) return found
+      const here = found.filter((t) => (t.foreground?.cwd ?? t.cwd) === message.cwd)
+      return here.length > 0 ? here : found
+    })
+
+  /** The terminal of a Codex hook message, or undefined when it can't be told: then nothing is posted rather than in a wrong thread. */
+  const findTerminal = (message: HookMessage) =>
+    Effect.gen(function*() {
+      const session = message.session!
+      const bound = sessions.get(session)?.terminal
+      if (message.event === "PreToolUse") return bound
+      const text = message.text ?? ""
+      // A turn's end comes from where its prompt was seen.
+      if (message.event !== "UserPromptSubmit" && bound !== undefined) return bound
+      const arrived = yield* Clock.currentTimeMillis
+      const isPrompt = message.event === "UserPromptSubmit"
+      /** A terminal in the middle of another session's turn is not this one's. */
+      const taken = (address: string) => [...sessions].some(([id, s]) => id !== session && s.terminal === address)
+      const may = (terminal: Terminal) => {
+        const began = workingSince.get(terminal.address)
+        const working = terminal.status?.state === "working"
+        if (isPrompt) return (terminal.address === bound && working) || (began !== undefined && began >= arrived - turnBegan)
+        return !taken(terminal.address)
+      }
+      const shows = (screen: string) => isPrompt ? Codex.showsPrompt(screen, text) : Codex.showsReply(screen, text)
+      for (;;) {
+        const found = yield* terminalsShowing(message, may, shows)
+        const own = found.find((t) => t.address === bound)
+        if (own !== undefined) return own.address
+        if (found.length === 1) return found[0]!.address
+        if ((yield* Clock.currentTimeMillis) - arrived >= findTerminalFor) return undefined
+        yield* Effect.sleep(findTerminalEvery)
+      }
+    })
+
+  /** A hook message without a terminal (Codex): resolved off the loop, then back through it. */
+  const resolveHook = (message: HookMessage) =>
+    Effect.gen(function*() {
+      const session = message.session
+      if (session === undefined) return
+      const before = lastOf.get(session)
+      const done = yield* Deferred.make<void>()
+      lastOf.set(session, done)
+      yield* Effect.gen(function*() {
+        if (before !== undefined) yield* Deferred.await(before)
+        const terminal = yield* findTerminal(message)
+        if (message.event !== "PreToolUse") {
+          // The terminal is this session's now, no other's (`/new`, a resumed one).
+          if (terminal !== undefined) for (const [id, s] of sessions) if (s.terminal === terminal) sessions.delete(id)
+          sessions.set(session, { terminal, ...(message.cwd === undefined ? {} : { cwd: message.cwd }) })
+          if (sessions.size > 500) sessions.delete(sessions.keys().next().value!)
+        }
+        if (terminal !== undefined) return yield* Queue.offer(later, { from: "hook", event: { ...message, terminal } })
+        if (message.event !== "PreToolUse") {
+          yield* Effect.logInfo(`a Codex ${message.event} is not of a tab I can tell (session ${session}); not posted`)
+        }
+      }).pipe(
+        Effect.ensuring(Effect.suspend(() => {
+          if (lastOf.get(session) === done) lastOf.delete(session)
+          return Deferred.succeed(done, undefined)
+        })),
+        Effect.forkScoped
+      )
+    })
+
+  const onHook = (received: HookMessage): Effect.Effect<unknown, never, Scope.Scope> => {
+    if (received.terminal === undefined) return resolveHook(received)
+    const message = { ...received, terminal: received.terminal }
     switch (message.event) {
       case "Stop":
         if (message.text === undefined || message.text.trim() === "") return Effect.void
@@ -2041,6 +2253,7 @@ export const run = Effect.fnUntraced(function*(options: {
           for (const terminal of event.terminals) terminals.set(terminal.address, terminal)
           yield* loadSpaces
           yield* syncAll
+          for (const address of terminals.keys()) yield* tellStartup(address)
           for (const prompt of [...prompts.values()]) {
             if (terminals.get(prompt.address)?.status?.state !== "blocked") {
               yield* closePrompt(prompt, "answered in herdr")
@@ -2058,7 +2271,10 @@ export const run = Effect.fnUntraced(function*(options: {
           }
         })
       case "doc":
-        return event.name === Spaces.docName ? loadSpaces.pipe(Effect.andThen(syncAll)) : Effect.void
+        return event.name === Spaces.docName ? loadSpaces.pipe(
+          Effect.andThen(syncAll),
+          Effect.andThen(Effect.suspend(() => Effect.forEach([...terminals.keys()], tellStartup, { discard: true })))
+        ) : Effect.void
       case "created":
         return Effect.sync(() => terminals.set(event.terminal.address, event.terminal))
       case "status":
@@ -2066,9 +2282,15 @@ export const run = Effect.fnUntraced(function*(options: {
           const terminal = terminals.get(event.address)
           const before = terminal?.status?.state
           if (terminal !== undefined) {
-            terminals.set(event.address, { ...terminal, ...(event.status === null ? {} : { status: event.status }) })
+            terminals.set(event.address, {
+              ...terminal,
+              ...(event.status === null ? {} : { status: event.status }),
+              ...(event.records === undefined ? {} : { records: event.records })
+            })
           }
           const state = event.status?.state
+          if (state === "working" && before !== "working" && before !== "blocked") workingSince.set(event.address, yield* Clock.currentTimeMillis)
+          yield* tellStartup(event.address)
           const open = prompts.get(event.address)
           if (open !== undefined && state !== "blocked") yield* closePrompt(open, "answered in herdr")
           const form = forms.get(event.address)
@@ -2094,7 +2316,10 @@ export const run = Effect.fnUntraced(function*(options: {
               Effect.forkScoped
             )
           }
-          const status = statusText(state, event.status)
+          // Codex has no hook for a turn that fails (a network error, a usage limit): its status says so.
+          const status = state === "error" && event.status?.app === "codex"
+            ? "❌ The turn failed; `/screen` shows why."
+            : statusText(state, event.status)
           if (status === undefined) return
           const text = speaker(event.address, status)
           if (state !== "done") return yield* postToTab(event.address, text)
@@ -2126,7 +2351,12 @@ export const run = Effect.fnUntraced(function*(options: {
           terminals.set(event.address, { ...terminal, title: event.title })
           // A spinner frame changes the title, not the label: nothing to do.
           if (tab === undefined || labelOf(tab).label === before) return Effect.void
-          return retitle(tab.id)
+          if (!Codex.isCodexTerminal(terminal)) return retitle(tab.id)
+          return Effect.gen(function*() {
+            const until = (yield* Clock.currentTimeMillis) + codexTitleSettle
+            settling.set(event.address, until)
+            yield* retitleAt(until)
+          })
         })
       case "foreground":
         return Effect.sync(() => {
@@ -2138,6 +2368,9 @@ export const run = Effect.fnUntraced(function*(options: {
         return Effect.gen(function*() {
           if (terminals.get(event.address)?.state === "live") yield* notifyStatus(event.address, "gone")
           terminals.delete(event.address)
+          workingSince.delete(event.address)
+          settling.delete(event.address)
+          for (const [id, session] of sessions) if (session.terminal === event.address) sessions.delete(id)
           yield* finishProgress(event.address, "gone")
           const open = prompts.get(event.address)
           if (open !== undefined) yield* closePrompt(open, "the terminal is gone")
@@ -2219,6 +2452,7 @@ export const run = Effect.fnUntraced(function*(options: {
     | { readonly from: "progress" }
     | { readonly from: "retitle"; readonly due: number }
     | { readonly from: "question"; readonly address: string }
+    | { readonly from: "approval"; readonly address: string }
     | {
       readonly from: "start"
       readonly adapter: string
@@ -2264,6 +2498,10 @@ export const run = Effect.fnUntraced(function*(options: {
           return updateDashboards
         case "progress":
           return updateProgress
+        case "approval":
+          return codexPrompt(input.address)
+        case "hook":
+          return onHook(input.event)
         case "question":
           return isQuestionOnScreen(input.address)
             ? questionShown(input.address, terminals.get(input.address)?.status)
@@ -2282,8 +2520,6 @@ export const run = Effect.fnUntraced(function*(options: {
           return onCore(input.event).pipe(Effect.andThen(input.event._tag === "other" ? Effect.void : markDirty))
         case "chat":
           return onChat(input.event)
-        case "hook":
-          return onHook(input.event)
         case "tick":
           return sweepAll
       }

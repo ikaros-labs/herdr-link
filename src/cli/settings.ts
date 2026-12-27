@@ -13,6 +13,7 @@ import { readFileSync, writeFileSync } from "node:fs"
 import * as LocalState from "../bridge/LocalState.ts"
 import * as Config from "../Config.ts"
 import * as CliConfig from "./config.ts"
+import { trustSteps } from "./hooks.ts"
 import { configFile } from "./paths.ts"
 import { bad, note, ok } from "./prompt.ts"
 import { installInfo } from "./install.ts"
@@ -105,6 +106,7 @@ export const status = (json: boolean) => {
     }
     for (const [agent, hook] of Object.entries(status.hooks)) {
       if (hook !== "absent") (hook === "ok" ? ok : bad)(`${agent} hook: ${hook}`)
+      if (hook === "untrusted") for (const line of trustSteps) note(`  ${line}`)
     }
     ok(LocalState.atDesk() ? "at the desk (no pushes)" : "away (pushes on)")
   }

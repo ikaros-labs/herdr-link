@@ -52,7 +52,7 @@ The one step you do by hand: Discord doesn't let programs create bots.
    - leave **Requires OAuth2 Code Grant** off;
    - **Reset Token**, then copy the token. You will paste it in the next
      step; Discord shows it only once.
-4. Optional: **Emojis** → upload your agents' logos named `claude` and `grok`.
+4. Optional: **Emojis** → upload your agents' logos named `claude`, `codex` and `grok`.
    The bot uses them on its buttons and reactions.
 
 You don't need to turn on intents or invite the bot yet: `init` does the
@@ -115,14 +115,14 @@ herdr-link setup: your herdr agents in Discord.
   Do you run herdr-link on another computer with this server too? [y/N]
 
 3. Agents
-  ✓ claude, grok, shell
+  ✓ claude, codex, grok, shell
 
 4. Config
   ✓ ~/.config/herdr-link/config.toml
   ✓ ~/.config/herdr-link/.env (only you can read it)
 
 5. Agent hooks (their replies reach the chat through them)
-  Install them for Claude Code and Grok? [Y/n]
+  Install them for Claude Code, Codex and Grok (those you have)? [Y/n]
 
 6. Run it
   Run it in the background (launchd), starting at login? [Y/n]
@@ -139,7 +139,7 @@ What happens behind the questions:
 - **Server:** if the bot isn't on one yet, open the invite link it prints,
   pick your server, **Authorize**, then press Enter. It asks only for what it
   needs: no Administrator.
-- **Agents:** Claude Code and Grok are set up if they are on your PATH, with
+- **Agents:** Claude Code, Codex and Grok are set up if they are on your PATH, with
   their Allow / Deny keys; a shell agent is always there.
 - **Hooks:** let your agents' replies reach the chat. Restart running agent
   sessions afterwards: they read their hooks when they start.
@@ -183,12 +183,12 @@ the bot's `/` menu. Nothing else to set.
   their history goes with them). Then every message of a tab starts with its
   name in bold. Reply to a tab's message to talk to that tab; a plain message
   goes to the tab you last replied to, else the most recently active one.
-  `/tab new [name]` opens another Claude tab in the topic's space, `/tab
+  `/tab new [name]` opens another tab (`/tab new codex [name]`: with Codex) in the topic's space, `/tab
   close` closes the one you last addressed (after a confirm), `/tabs` lists
   them (`/tab` alone gives the same as buttons; `/space` alone in the DM or
   General makes, closes or lists spaces with buttons and a folder picker),
   `/exit` closes the whole space (asking first when it has several
-  tabs), `/help` shows all of this. A topic you create is a new space with a Claude tab, named after the
+  tabs), `/help` shows all of this. A topic you create is a new space with a tab of your first agent (a leading emoji picks another), named after the
   topic, in `~/<name>` (used if it exists, made if not); the
   message you create it with is the agent's first task. Closing the topic
   asks, then closes the space; deleting it closes the space.

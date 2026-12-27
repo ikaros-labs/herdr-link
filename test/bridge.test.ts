@@ -72,7 +72,8 @@ const setupWith = (
     /** The config's `[settings]`; default: acknowledge with 👀, as before the setting existed. */
     readonly settings?: ConfigSettings
     /** What `terminal.read` shows, and what a key does to it (`/mode`). */
-    readonly screen?: () => string
+    readonly screen?: (terminal: string) => string
+    readonly agents?: Record<string, Agent>
     readonly onKeys?: (keys: ReadonlyArray<string>) => void
     /** `message.delete` answers MethodNotFound (an adapter that cannot delete). */
     readonly noDelete?: boolean
@@ -100,7 +101,7 @@ const setupWith = (
           return Effect.succeed({ version })
         }
         if (method === "terminal.read") {
-          return Effect.succeed({ text: extra.screen?.() ?? "line 1   \n```code```\n$ ready\n\n\n", complete: true, how: "screen" })
+          return Effect.succeed({ text: extra.screen?.(params.terminal) ?? "line 1   \n```code```\n$ ready\n\n\n", complete: true, how: "screen" })
         }
         if (method === "terminal.put") {
           return Queue.offer(coreCalls, { method, params }).pipe(
@@ -2282,5 +2283,164 @@ describe("voice notes", () => {
       const refused = yield* openai({ apiKey: "sk-wrong-key-123456", endpoint: `${base}/t` }).transcribe(local).pipe(Effect.flip)
       assert.strictEqual(refused.message, "OpenAI answered 401: Incorrect API key provided: <key>.")
       server.close()
+    }))
+})
+
+describe("Codex tabs", () => {
+  const codex = (address: string, state: "idle" | "working" | "done" | "blocked", extra: Partial<Terminal> = {}) =>
+    terminal(address, { cwd: `/p/${address}`, template: "codex", status: { state, app: "codex" }, ...extra })
+  const status = (seq: number, address: string, state: "idle" | "working" | "done" | "blocked" | "error", kind?: "permission" | "question"): CoreEvent => ({
+    _tag: "status",
+    seq,
+    address,
+    status: { state, app: "codex", ...(kind === undefined ? {} : { kind }) }
+  })
+  /** Two Codex tabs in one space, t1 and t2, each with its screen. */
+  const begin = (titles: readonly [string, string] = ["One | t1", "Two | t2"], extra: Parameters<typeof setupWith>[0] = {}) =>
+    Effect.gen(function*() {
+      const screens: Record<string, string> = { t1: "", t2: "" }
+      const env = yield* setupWith({
+        screen: (address) => screens[address] ?? "",
+        agents: { ...agents, codex: { template: "codex", emoji: "🌀" } },
+        ...extra
+      })
+      const tab = (n: number) => ({ id: `tb${n}`, name: "", root: { type: "block", id: `p${n}`, content: { terminal: `t${n}` } } })
+      env.docs.set("herdr-app", { value: { spaces: [{ id: "sp1", name: "api", folder: "/p", tabs: [tab(1), tab(2)] }] }, version: 1 })
+      yield* Queue.offer(env.coreEvents, { _tag: "snapshot", seq: 1, terminals: [codex("t1", "idle", { title: titles[0] }), codex("t2", "idle", { title: titles[1] })] })
+      yield* Queue.offer(env.chatEvents, { _tag: "adapter.connected", adapter: "discord", info: { name: "d", version: "0" }, capabilities })
+      const [, one, two] = yield* Effect.all([env.take, env.take, env.take])
+      const settle = Effect.gen(function*() {
+        for (let i = 0; i < 40; i++) yield* Effect.yieldNow
+      })
+      const posts = Effect.gen(function*() {
+        yield* settle
+        return (yield* Queue.clear(env.calls)).filter((c) => c.method === "message.post").map((c) => [c.params.place.thread, c.params.text])
+      })
+      const hook = (session: string, event: "UserPromptSubmit" | "Stop" | "PreToolUse", text: string) =>
+        Queue.offer(env.hooks, { session, cwd: "/p", event, text })
+      return { ...env, screens, names: [one!.params.name, two!.params.name], settle, posts, hook }
+    })
+
+  it.effect("two at once: each reply goes to the tab whose screen showed its prompt", () =>
+    Effect.gen(function*() {
+      const env = yield* begin()
+      assert.deepStrictEqual(env.names, ["🌀 One", "🌀 Two"])
+      yield* Queue.offer(env.coreEvents, status(2, "t1", "working"))
+      yield* Queue.offer(env.coreEvents, status(3, "t2", "working"))
+      yield* env.settle
+      env.screens.t1 = "› Say the first thing please\n"
+      env.screens.t2 = "› Say the second thing please\n"
+      yield* env.hook("s2", "UserPromptSubmit", "Say the second thing please")
+      yield* env.hook("s1", "UserPromptSubmit", "Say the first thing please")
+      assert.deepStrictEqual(yield* env.posts, [
+        ["thread-🌀 Two", "**🖥 you** ·\n> Say the second thing please"],
+        ["thread-🌀 One", "**🖥 you** ·\n> Say the first thing please"]
+      ])
+      yield* env.hook("s1", "Stop", "first")
+      yield* env.hook("s2", "Stop", "second")
+      yield* Queue.offer(env.coreEvents, status(4, "t1", "done"))
+      yield* Queue.offer(env.coreEvents, status(5, "t2", "done"))
+      yield* env.settle
+      yield* TestClock.adjust("6 seconds")
+      // The replies, and no "✅ Done" after them.
+      assert.deepStrictEqual(yield* env.posts, [["thread-🌀 One", "first"], ["thread-🌀 Two", "second"]])
+    }))
+
+  it.effect("a session it can't place is posted nowhere, not in a wrong tab", () =>
+    Effect.gen(function*() {
+      const env = yield* begin()
+      yield* Queue.offer(env.coreEvents, status(2, "t1", "working"))
+      yield* Queue.offer(env.coreEvents, status(3, "t2", "working"))
+      yield* env.settle
+      // Both screens show it, in folders that don't tell either.
+      env.screens.t1 = env.screens.t2 = "› the very same prompt here\n"
+      yield* env.hook("s1", "UserPromptSubmit", "the very same prompt here")
+      yield* env.hook("s1", "Stop", "ok")
+      yield* env.settle
+      yield* TestClock.adjust("10 seconds")
+      yield* TestClock.adjust("10 seconds")
+      assert.deepStrictEqual(yield* env.posts, [])
+    }))
+
+  it.effect("after a bridge restart mid-turn, the reply is placed by the screen that shows it", () =>
+    Effect.gen(function*() {
+      const env = yield* begin()
+      env.screens.t2 = "• All eleven tests pass now.\n"
+      yield* env.hook("s9", "Stop", "All **eleven** tests pass now.")
+      assert.deepStrictEqual(yield* env.posts, [["thread-🌀 Two", "All **eleven** tests pass now."]])
+    }))
+
+  it.effect("an approval shows the command and types the key the screen names", () =>
+    Effect.gen(function*() {
+      const env = yield* begin()
+      env.screens.t1 = [
+        "  Would you like to make the following edits?", "", "› 1. Yes, proceed (y)", "  2. Yes, and don't ask again for these files (a)",
+        "  3. No, and tell Codex what to do differently (esc)", "", "  Press enter to confirm or esc to cancel"
+      ].join("\n")
+      yield* Queue.offer(env.coreEvents, status(2, "t1", "blocked", "permission"))
+      yield* env.settle
+      yield* TestClock.adjust("1 second")
+      const post = yield* env.take
+      assert.strictEqual(post.params.text, "🔐 Permission: Would you like to make the following edits?")
+      assert.strictEqual(post.params.actions.length, 3)
+      yield* Queue.offer(env.chatEvents, {
+        _tag: "action.pressed",
+        adapter: "discord",
+        params: { place: post.params.place, message: MessageId.make("m1"), action: post.params.actions[1].id }
+      } as ChatEvent)
+      assert.deepStrictEqual((yield* Queue.take(env.coreCalls)).params, { terminal: "t1", keys: ["a"] })
+    }))
+
+  it.effect("an approval it can't read gets no buttons", () =>
+    Effect.gen(function*() {
+      const env = yield* begin()
+      env.screens.t1 = "  Some new kind of question\n› 1. Yes\n  2. No\n"
+      yield* Queue.offer(env.coreEvents, status(2, "t1", "blocked", "permission"))
+      yield* env.settle
+      yield* TestClock.adjust("1 second")
+      const post = yield* env.take
+      assert.isTrue(post.params.actions === undefined || post.params.actions.length === 0)
+    }))
+
+  it.effect("the topic keeps its name through /new, and takes the settled one, not the raw prompt", () =>
+    Effect.gen(function*() {
+      const env = yield* begin(["Audit tend config | t1", "Two | t2"])
+      const title = (seq: number, text: string) => Queue.offer(env.coreEvents, { _tag: "title", seq, address: "t1", title: text })
+      const renames = Effect.gen(function*() {
+        yield* env.settle
+        return (yield* Queue.clear(env.calls)).filter((c) => c.method === "thread.ensure").map((c) => c.params.name)
+      })
+      assert.strictEqual(env.names[0], "🌀 Audit tend config")
+      yield* title(2, "t1") // /new
+      yield* env.settle
+      yield* TestClock.adjust("20 minutes")
+      assert.isTrue((yield* renames).every((name) => name === "🌀 Audit tend config" || name === "🌀 Two"))
+      yield* title(3, "⠙ i want you to audit the... | t1")
+      yield* env.settle
+      yield* TestClock.adjust("3 seconds")
+      assert.deepStrictEqual(yield* renames, [])
+      yield* title(4, "⠙ Audit the skills | t1")
+      yield* env.settle
+      yield* TestClock.adjust("11 seconds")
+      // Ensured again under its old name meanwhile (that renames nothing), never under the raw prompt.
+      const names = [...new Set((yield* renames).filter((name) => name !== "🌀 Two"))]
+      assert.deepStrictEqual(names, ["🌀 Audit tend config", "🌀 Audit the skills"])
+    }))
+
+  it.effect("a startup dialog is told once, and a message is not typed into it", () =>
+    Effect.gen(function*() {
+      const env = yield* begin()
+      const records = { "startup/hooks": { state: "blocked", kind: "permission", app: "codex" } } as const
+      for (const seq of [2, 3]) yield* Queue.offer(env.coreEvents, { _tag: "status", seq, address: "t1", status: null, records })
+      const told = yield* env.posts
+      assert.strictEqual(told.length, 1)
+      assert.include(told[0]![1], "review its hooks")
+      yield* Queue.offer(env.chatEvents, {
+        _tag: "message.received",
+        adapter: "discord",
+        params: { place: { kind: "thread", thread: ThreadId.make("thread-🌀 One") }, message: MessageId.make("m9"), text: "go", attachments: [] }
+      })
+      assert.include((yield* env.posts)[0]![1], "Your message was not sent")
+      assert.strictEqual(yield* Queue.size(env.coreCalls), 0)
     }))
 })

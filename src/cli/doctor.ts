@@ -228,7 +228,9 @@ const checkHooks = (): Group => {
   for (const [agent, state] of Object.entries(HookInstall.status())) {
     if (state === "ok") findings.push(okay(agent))
     else if (state === "absent") findings.push(okay(`${agent}: not on this machine`))
-    else {
+    else if (state === "untrusted") {
+      findings.push(warn(`${agent}: hook installed, not trusted yet: until you do, its replies don't reach the chat`, HookInstall.trustSteps.join("\n    ")))
+    } else {
       findings.push(fail(
         state === "stale"
           ? `${agent}: hook is outdated or points to another install`

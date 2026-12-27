@@ -3,6 +3,11 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { dirname } from "node:path"
 
 /** Agents herdr-link knows how to drive, with keys verified against their real prompts. */
+export const codexAgent = `[agents.codex]
+template = "codex"
+emoji = "🌀"
+logo = "codex"         # its approval prompts name their own keys: allow / always / deny are not needed`
+
 const knownAgents: Record<string, string> = {
   claude: `[agents.claude]
 template = "claude"
@@ -18,7 +23,8 @@ logo = "grok"
 allow = ["3"]          # Grok Build: 3 = Yes, proceed
 always = ["2"]         # 2 = always allow this command (never 1: global always-approve)
 deny = ["4"]           # 4 = No, reject
-trust = ["y"]          # "Do you trust this folder?"`
+trust = ["y"]          # "Do you trust this folder?"`,
+  codex: codexAgent
 }
 
 export const knownAgentNames = Object.keys(knownAgents)

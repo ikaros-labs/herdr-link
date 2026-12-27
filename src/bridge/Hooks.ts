@@ -8,13 +8,15 @@ import { connect, createServer } from "node:net"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 
-/** One question of Claude Code's AskUserQuestion form. */
+/** One question of Claude Code's AskUserQuestion form, or Codex's request_user_input. */
 export const Question = Schema.Struct({
   question: Schema.String,
   header: Schema.optionalKey(Schema.String),
   multiSelect: Schema.Boolean,
   /** Its options carry previews: a digit only moves the cursor, Enter picks, and there is no "Type something". */
   preview: Schema.optionalKey(Schema.Boolean),
+  /** Codex's form: a digit picks and moves on, the last one submits (no review screen, no "Type something"). */
+  direct: Schema.optionalKey(Schema.Boolean),
   options: Schema.NonEmptyArray(Schema.Struct({
     label: Schema.String,
     description: Schema.optionalKey(Schema.String)
@@ -23,7 +25,11 @@ export const Question = Schema.Struct({
 export type Question = typeof Question.Type
 
 export const HookMessage = Schema.Struct({
-  terminal: Schema.NonEmptyString,
+  /** The terminal the agent runs in; absent from Codex, which sends its session instead (`Codex.ts`). */
+  terminal: Schema.optionalKey(Schema.NonEmptyString),
+  session: Schema.optionalKey(Schema.NonEmptyString),
+  /** The session's folder (Codex). */
+  cwd: Schema.optionalKey(Schema.String),
   event: Schema.Literals(["Stop", "StopFailure", "Notification", "PreToolUse", "UserPromptSubmit"]),
   text: Schema.optionalKey(Schema.String),
   kind: Schema.optionalKey(Schema.String),

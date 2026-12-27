@@ -27,6 +27,8 @@ export const Status = Schema.Struct({
 })
 export type Status = typeof Status.Type
 
+export const Records = Schema.Record(Schema.String, Status)
+
 export const Foreground = Schema.Struct({
   pid: Schema.Int,
   name: Schema.String,
@@ -48,6 +50,8 @@ export const Terminal = Schema.Struct({
   parent: Nullable(Schema.String),
   foreground: Nullable(Foreground),
   status: Nullable(Status),
+  /** Statuses with an id of their own (Codex's startup dialogs: `startup/trust`…); `status` is null while only these are set. */
+  records: Schema.optionalKey(Records),
   turn: Schema.optionalKey(Schema.Int),
   exit_code: Nullable(Schema.Int),
   reason: Nullable(Schema.String)
