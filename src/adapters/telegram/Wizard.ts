@@ -88,6 +88,16 @@ export interface Context {
   /** The tab the owner's next message in a topic goes to (the last addressed), if any. */
   readonly current?: (topic: string) => string | undefined
   readonly now: number
+  /** The agents a new tab or space can start with, the default first; a choice is shown only with several. */
+  readonly agents?: ReadonlyArray<{ readonly name: string; readonly emoji: string }>
+}
+
+/** The agents besides the default one, with their index. */
+const others = (ctx: Context) => (ctx.agents ?? []).map((agent, index) => ({ ...agent, index })).slice(1)
+/** The agent an action such as `un1` or `tnew1` names. */
+const agentIn = (action: string, prefix: string, ctx: Context) => {
+  const index = action.startsWith(prefix) ? action.slice(prefix.length) : ""
+  return /^\d$/.test(index) ? ctx.agents?.[Number(index)]?.name : undefined
 }
 
 export type Step =
@@ -119,9 +129,9 @@ export interface Wizard {
 export type Effect =
   | { readonly kind: "ask"; readonly prompt: string }
   /** `make`: the folder is new (`~/<typed>`); the adapter makes it first. No task: the owner starts in the topic. */
-  | { readonly kind: "create"; readonly name: string; readonly folder: string; readonly make: boolean }
+  | { readonly kind: "create"; readonly name: string; readonly folder: string; readonly make: boolean; readonly agent?: string }
   | { readonly kind: "closeSpace"; readonly topic: string }
-  | { readonly kind: "newTab"; readonly topic: string }
+  | { readonly kind: "newTab"; readonly topic: string; readonly agent?: string }
   | { readonly kind: "closeTab"; readonly thread: string }
 
 /** A step that waits for nothing more: its buttons are gone and the wizard can be forgotten. */
@@ -236,7 +246,9 @@ export const view = (wizard: Wizard, ctx: Context): View => {
     case "name":
       return {
         text: `➕ **New space** · \`${where(step.folder, ctx.home)}\``,
-        actions: [button(wizard, "un", `✅ Use "${short(step.suggested, 18)}"`, "success"), button(wizard, "new", "⬅ Back"), cancel]
+        actions: [button(wizard, "un", `✅ Use "${short(step.suggested, 18)}"`, "success"),
+          ...others(ctx).map((agent) => button(wizard, `un${agent.index}`, `${agent.emoji} Use it with ${agent.name}`)),
+          button(wizard, "new", "⬅ Back"), cancel]
       }
     case "folder": {
       const atHome = insideHome(step.dir, ctx.home) === undefined
@@ -299,6 +311,7 @@ export const view = (wizard: Wizard, ctx: Context): View => {
         text: `**${sp?.name ?? "This space"}**: tabs`,
         actions: [
           button(wizard, "tnew", "➕ New tab"),
+          ...others(ctx).map((agent) => button(wizard, `tnew${agent.index}`, `➕ New ${agent.emoji} ${agent.name} tab`)),
           // The tab the owner talks to is the likely one to close; the others are a tap further.
           ...(now === undefined
             ? tabs.length === 0 ? [] : [button(wizard, "tclose", "✖️ Close a tab")]
@@ -364,8 +377,8 @@ const go = (wizard: Wizard, step: Step, effect?: Effect): Outcome => ({
 
 const askName: Effect = { kind: "ask", prompt: "Or reply with another name" }
 /** After the name, the space is made at once: no first task (the owner writes in its topic). */
-const create = (wizard: Wizard, name: string, folder: string, make: boolean): Outcome =>
-  go(wizard, { kind: "creating", name }, { kind: "create", name, folder, make })
+const create = (wizard: Wizard, name: string, folder: string, make: boolean, agent?: string): Outcome =>
+  go(wizard, { kind: "creating", name }, { kind: "create", name, folder, make, ...(agent === undefined ? {} : { agent }) })
 
 /** A button press. An action that does not fit the step changes nothing. */
 export const press = (wizard: Wizard, action: string, ctx: Context): Outcome => {
@@ -412,7 +425,9 @@ export const press = (wizard: Wizard, action: string, ctx: Context): Outcome => 
       break
     case "name":
       if (action === "new") return go(wizard, folderStep(rootOf(ctx), 0, ctx.home))
-      if (action === "un") return create(wizard, step.suggested, step.folder, step.make)
+      if (action === "un" || agentIn(action, "un", ctx) !== undefined) {
+        return create(wizard, step.suggested, step.folder, step.make, agentIn(action, "un", ctx))
+      }
       break
     case "close": {
       if (action === "q-" || action === "q+") return go(wizard, closeStep(Math.max(0, step.page + (action === "q+" ? 1 : -1)), ctx))
@@ -430,7 +445,14 @@ export const press = (wizard: Wizard, action: string, ctx: Context): Outcome => 
       }
       break
     case "tabs":
-      if (action === "tnew") return go(wizard, { kind: "said", text: "➕ Opening a new tab…", topic: step.topic }, { kind: "newTab", topic: step.topic })
+      if (action === "tnew" || agentIn(action, "tnew", ctx) !== undefined) {
+        const agent = agentIn(action, "tnew", ctx)
+        return go(wizard, { kind: "said", text: "➕ Opening a new tab…", topic: step.topic }, {
+          kind: "newTab",
+          topic: step.topic,
+          ...(agent === undefined ? {} : { agent })
+        })
+      }
       if (action === "tclose") {
         const tabs = ctx.spaces.find((s) => s.topic === step.topic)?.tabs ?? []
         return go(wizard, { kind: "tabClose", topic: step.topic, threads: tabs.slice(0, 3 * perPage).map((tab) => tab.thread) })

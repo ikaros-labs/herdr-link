@@ -63,6 +63,18 @@ describe("setup's config", () => {
       assert.strictEqual((yield* Config.parse(kept, "config.toml")).machine, "laptop")
     }))
 
+  it.effect("Codex installed: its section too; one of your own is left alone", () =>
+    Effect.gen(function*() {
+      const text = mergeConfig(undefined, { ...input, codex: true })
+      const config = yield* Config.parse(text, "config.toml")
+      assert.deepStrictEqual(Object.keys(config.agents ?? {}), ["claude", "codex"])
+      assert.strictEqual(config.agents?.codex?.emoji, "🌀")
+      assert.strictEqual(mergeConfig(text, { ...input, codex: true }), text)
+      const own = mergeConfig(`[agents.codex]\ntemplate = "codex"\nemoji = "🤖"\n`, { ...input, codex: true })
+      assert.strictEqual((yield* Config.parse(own, "config.toml")).agents?.codex?.emoji, "🤖")
+      assert.strictEqual((own.match(/\[agents\.codex\]/g) ?? []).length, 1)
+    }))
+
   it("is idempotent: the same input gives the same text", () => {
     const once = mergeConfig(undefined, { ...input, transcription: true })
     assert.strictEqual(mergeConfig(once, { ...input, transcription: true }), once)

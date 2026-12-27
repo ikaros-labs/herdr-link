@@ -26,6 +26,13 @@ The hook is missing or points to an old install (after a reinstall or moving
 the checkout). `herdr-link hooks install`, then restart the agent's session:
 agents read their hooks when a session starts.
 
+**A Codex tab shows "✅ Done" but no reply.**
+Codex has not been told to trust the hook: `herdr-link status` says `codex
+hook: untrusted`. Type `/hooks` in Codex (or start a new `codex`: "Hooks need
+review"), trust herdr-link's three, and restart the open Codex sessions. If it
+says `ok`, the log line `a Codex … is not of a tab I can tell` means two tabs
+showed the same prompt at once ([why](agents.md#codex)).
+
 **No push notifications on the phone.**
 On Discord, servers default to "only @mentions" for big servers. Right-click
 each of the bot's categories → Notification Settings → All Messages.

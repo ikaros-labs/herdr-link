@@ -8,6 +8,39 @@ change the config or the chat protocol). Where it's heading:
 
 ## Unreleased
 
+## 0.8.0 (2026-12-27)
+
+### Added
+
+- **Codex works as Claude Code does.** `herdr-link upgrade` (or `setup`) sets
+  it up when it is installed: an `[agents.codex]` section (🌀) and the shared
+  hook in `~/.codex/hooks.json`, beside your own hooks. Codex then asks you
+  once to trust the hook ("Hooks need review", or `/hooks`); `status` and
+  `doctor` say when that is still to do. Then, in a Codex tab:
+  - the final reply is posted in its topic, formatted, instead of "✅ Done"
+    alone; so are plans, and `[file: …]` lines
+  - prompts typed at the computer are mirrored, long turns show notes
+  - approval prompts show the command and get Allow / Allow always / Deny, with
+    the keys Codex names on screen; questions get their options as buttons
+  - a turn that failed, or a question at startup (folder, hooks, update), is
+    said in the topic, and a message is no longer typed into an open question
+- Telegram: pick the agent of a new tab or space: `/tab new codex [name]
+  [task]`, a leading emoji in a new topic's name, a button in the wizards
+  (with more than one agent in the config).
+
+### Changed
+
+- `/mode` in a Codex tab points to Codex's own `/permissions` and `/plan`.
+
+### Fixed
+
+- A Codex tab's topic is named after its thread only: no `| project` after it,
+  no "Action Required". It keeps its name while Codex has none (a new session,
+  `/new`) instead of flipping to the tab's number and back, and waits for the
+  settled name instead of taking the raw prompt first.
+- A first message to an agent still drawing its start is sent once it is ready
+  instead of being refused.
+
 ## 0.7.4 (2026-12-21)
 
 ### Changed

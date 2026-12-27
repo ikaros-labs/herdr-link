@@ -21,7 +21,7 @@ agents and people, no sudo: `npx -y @ikaros-labs/herdr-link@latest setup`
 pins a copy into `~/.local/share/herdr-link/<version>` with `current` /
 `previous` links and shims in `~/.local/bin`, checks the bot / group / owner
 and stops with the owner's Telegram steps, writes `.env` and merges
-`config.toml` (`setKey`, comments kept), hook through `current`, service with
+`config.toml` (`setKey`, comments kept; `[agents.codex]` when Codex is installed), hooks through `current`, service with
 absolute paths, `HC_SOCKET`, `NODE_OPTIONS` ipv4first, linger tried without
 sudo; waits for the login in `status.json`, runs the pinned `doctor`, posts in
 the group; `--json`, `--dry-run`, exit codes in `INSTALL.md`), `upgrade` /
@@ -65,7 +65,7 @@ goes in. CI runs on Ubuntu and macOS, and installs the packed tarball once.
         ⇅ JSON-RPC over the hc unix socket          ⇅ herdr-app CLI
  herdr-core (terminals, statuses, send/keys/read/put, events, docs)
         ⇡ one JSON line per agent turn
- shared agent hook (Claude Code / Grok `Stop`, `StopFailure`, `Notification`, `PreToolUse`; Claude Code `UserPromptSubmit`)
+ shared agent hook (Codex `Stop`, `PreToolUse`, `UserPromptSubmit`; Claude Code / Grok `Stop`, `StopFailure`, `Notification`, `PreToolUse`; Claude Code `UserPromptSubmit`)
 ```
 
 Rule: the bridge core never says "Discord", "channel" or "category". It speaks
@@ -96,7 +96,8 @@ adapters. Each port is an Effect `Context.Service`; tests use fakes.
   `Commands.ts`, `Text.ts` (splitting at `maxText`, code fences balanced),
   `Settings.ts` (the machine settings: config `[settings]`, overridden by
   `settings.json`, read on use), `Modes.ts` (Claude's footer → its permission
-  mode; shift+tab one key per footer read).
+  mode; shift+tab one key per footer read), `Codex.ts` (what is
+  particular to Codex: titles, screens, dialogs; pure).
 - `src/adapters/discord/main.ts`: the Discord adapter, its own process.
 - `src/adapters/telegram/`: the Telegram adapter (`main.ts`: Bot API through
   `fetch` and long polling, no SDK; `Text.ts`: Markdown → Telegram HTML,
@@ -170,7 +171,7 @@ adapters. Each port is an Effect `Context.Service`; tests use fakes.
   edits with buttons go at once);
   `/space` and `/tab` alone open a wizard (`Wizard.ts`: a pure state
   machine; one message edited step by step, buttons `w:<id>:<action>` with
-  the state in memory, one per chat, 10 min; folders only inside `~`,
+  the state in memory, one per chat, 10 min; a button per other agent when the config has several; folders only inside `~`,
   symlinks resolved, never `~` itself; New space: folder, then name
   (default the folder's, `-2`… if taken), then made at once with no task
   and a "💬 Open" URL button (`https://t.me/c/<group without -100>/<topic>`;
@@ -271,7 +272,7 @@ adapters. Each port is an Effect `Context.Service`; tests use fakes.
   footer until it changes (2.5 s), and stops on the target, back at the start
   (not in the cycle: it depends on the start mode), or after 6; no key without
   a readable footer).
-- **Desk prompts:** the hook's `UserPromptSubmit` (Claude Code only; Grok's
+- **Desk prompts:** the hook's `UserPromptSubmit` (Claude Code and Codex; Grok's
   hook file lacks it) → `postToTab` silent "**🖥 you** ·" + the prompt
   quoted, cut at 3500 (`deskPrompt`), unless the bridge typed it: `typed`
   remembers each `terminal.send` (and a `newTab` / `newSpace` task, any
@@ -415,6 +416,45 @@ rest goes to the adapter in `hello`. Agent keys verified live:
   login shell itself.
 - herdr-app CLI: `herdr-app do <command> '<json object>'` prints JSON, exit 0,
   or `{"error": …}` and exit 1; needs the app window running.
+
+## Codex (0.180.0, verified live 2026-12-27)
+
+- **Hooks run in a daemon** (`app-server`) shared by all tabs, with the
+  environment of the tab that started it: `HC_TERMINAL_ID` there is wrong, so
+  the hook (`--codex`) sends `session` / `cwd` and no terminal. The bridge
+  (`findTerminal`) binds a session to a terminal at `UserPromptSubmit`: a Codex
+  terminal whose turn began just then and whose screen shows the prompt (cwd
+  breaks a tie); a `Stop` without a binding (bridge restarted) goes by the
+  reply on screen. Not exactly one → posted nowhere, logged.
+- **Trust:** Codex runs a hook only after its user trusted its definition
+  (`[hooks.state."<file>:<event>:<group>:<handler>"] trusted_hash` in
+  `config.toml`, event in snake case). `cli/hooks.ts` only reads and compares
+  it (status `untrusted`). **Never write it, never pass
+  `--dangerously-bypass-hook-trust`.** The definition is byte-stable through
+  `current`, and a right entry is never moved.
+- **Title:** `<spinner> <thread name> | <project>` (`project-name`: git root,
+  else the folder with `.codex`, else cwd; 48 / 24 characters, `...`), blocked
+  `[ ! ] Action Required | …` blinking with `[ . ]`. New session or `/new`: the
+  project alone → the thread keeps its stored `label` (`Store.ThreadEntry`).
+  The name is the raw prompt for ~2 s, so a new one must hold 10 s.
+- **Approvals:** `blocked` / `permission` without a message; the screen is read
+  0.4 s later (`Codex.approval`) for the text and the keys it names: `y`, `p`
+  or `a` (always), `esc`. Digits are not safe (option 2 may be another thing).
+- **Questions** (`request_user_input`, Plan mode): the AskUserQuestion shape; a
+  digit picks and moves on, the last submits, no review; `esc` interrupts.
+- **Dialogs:** at startup the status is null and `records` has `startup/trust`,
+  `startup/hooks` or `startup/update`; a digit moves the cursor, Enter
+  confirms, so pasted text + Enter would answer it: nothing is typed then.
+  After a plan "Implement this plan?" shows while the status is `done` (`esc`
+  first). The start animation makes `terminal.send` answer `unavailable`
+  ("still starting"): retried.
+- **Rollout** (`transcript_path`): notes are `event_msg` / `item_completed`
+  items `AgentMessage` with `phase: "commentary"`, a plan is an item `Plan`
+  (`last_assistant_message` is then empty). Only items of the hook's own
+  `turn_id` count; another shape gives no note. A failed turn has no hook:
+  status `error`.
+- `test/e2e/telegram-codex.mjs` runs two real Codex tabs in a `CODEX_HOME` of
+  its own.
 
 ## Agent hooks
 

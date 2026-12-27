@@ -14,6 +14,9 @@
  *   something", so the same;
  * - a form with several questions or a multi-select one ends on a review
  *   screen: `1` submits.
+ *
+ * Codex's request_user_input (`direct`, 0.180.0): a digit picks and moves on,
+ * the last one submits; your own words close the form as above.
  */
 import type { Action } from "../protocol/Chat.ts"
 import { ActionId } from "../protocol/Chat.ts"
@@ -34,11 +37,12 @@ export const pickSteps = (question: Question, index: number): ReadonlyArray<Read
   question.preview === true ? [[optionKey(index)], ["enter"]] : [[optionKey(index)]]
 
 /** Whether the question has a "Type something" line to type an answer into. */
-export const takesWords = (question: Question) => !question.multiSelect && question.preview !== true
+export const takesWords = (question: Question) =>
+  !question.multiSelect && question.preview !== true && question.direct !== true
 
 /** Whether the form ends on a review screen that needs `1` to submit. */
 export const needsReview = (questions: ReadonlyArray<Question>) =>
-  questions.length > 1 || questions.some((q) => q.multiSelect)
+  !questions.some((q) => q.direct === true) && (questions.length > 1 || questions.some((q) => q.multiSelect))
 
 export const actionId = (form: number, step: number, choice: number | "next") => ActionId.make(`q:${form}:${step}:${choice}`)
 

@@ -29,7 +29,7 @@ for anything else.
 ```
  your chat app (phone, desktop)
         ⇅  adapter (Discord, Telegram, or your own)
- herdr-link  ⇠  shared agent hook (Claude Code, Grok, …)
+ herdr-link  ⇠  shared agent hook (Claude Code, Codex, …)
         ⇅  herdr-core, herdr app
  your agents in herdr
 ```
@@ -44,7 +44,7 @@ for anything else.
 | the agent works on a long turn | one status message, edited live: time spent and its latest notes |
 | the agent finishes / needs you | "✅ Done" / "⚠️ Needs you" |
 | a permission prompt | 🔐 with Allow, Allow always, Deny |
-| a question form (Claude Code's AskUserQuestion) | each question with its options as buttons; or write your own answer |
+| a question form (Claude Code's AskUserQuestion, Codex's Plan mode) | each question with its options as buttons; or write your own answer |
 | a tab or space closed | its thread is deleted (setting `closed = archive`: moved to `📦 archive`, deleted after 7 days) |
 
 | In the chat | In herdr |
@@ -60,9 +60,10 @@ install`) says whether the link works and switches between **at the desk**
 (messages still arrive, without a push) and **away** (every message pushes to
 your phone); click it for the basic settings.
 
-Agents are configuration, not code: Claude Code and Grok are set up out of the
-box (their Allow / Deny keys are verified against the real apps), and any
-program can be an agent. See [agents](docs/agents.md).
+Agents are configuration, not code: Claude Code, Codex and Grok are set up out
+of the box (their Allow / Deny keys are verified against the real apps), and
+any program can be an agent. Codex asks you once to
+[trust the hook](docs/agents.md#codex). See [agents](docs/agents.md).
 
 ## Install
 
@@ -123,7 +124,7 @@ categories to *All Messages* to get pushes.
    Application*; on **Installation** set *Install Link* to *None*; on **Bot**
    turn off *Public Bot*, turn on *Message Content Intent*, *Reset Token* and
    copy it. Optionally upload your agents' logos under **Emojis** (`claude`,
-   `grok`).
+   `codex`, `grok`).
 2. Invite it with your Application ID:
    `https://discord.com/oauth2/authorize?client_id=APP_ID&scope=bot+applications.commands&permissions=275146443856`
    (View Channels, Send Messages, Send Messages in Threads, Read Message
@@ -199,7 +200,7 @@ pnpm schema      # after changing the protocol
 ```
 
 TypeScript 7 and [Effect 4](https://effect.website). The architecture, the
-decisions behind it and what we learned about herdr-core, Claude Code and Grok
+decisions behind it and what we learned about herdr-core, Claude Code, Codex and Grok
 are in [CLAUDE.md](CLAUDE.md).
 
 ## License

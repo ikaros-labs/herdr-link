@@ -11,7 +11,7 @@
 # [settings]
 # ack = "message"          # your message to an agent: "message" (a silent reply that shows the
 #                          # turn's progress, deleted when the reply comes), "reaction" (👀) or "none"
-# mirror = "on"           # prompts typed into a Claude tab at the computer shown in its thread ("off": not)
+# mirror = "on"           # prompts typed into a Claude or Codex tab at the computer shown in its thread ("off": not)
 # claude_mode = "default"  # --permission-mode of new Claude tabs: default (Claude's own settings),
 #                          # bypassPermissions, acceptEdits, manual, plan
 # claude_model = "default" # --model of new Claude tabs: default, an alias (fable, opus, sonnet) or a full name
@@ -49,6 +49,11 @@ logo = "claude"        # application emoji name
 allow = ["1"]          # verified on Claude Code 2.1.316: 1 = Yes
 always = ["2"]         # 2 = Yes, and don't ask again (wording varies per prompt)
 deny = ["esc"]         # esc = No; Claude then asks what to do instead
+
+[agents.codex]
+template = "codex"
+emoji = "🌀"
+logo = "codex"         # no keys here: its approval prompts name their own, read from the screen (0.180.0)
 
 [agents.grok]
 template = "grok"

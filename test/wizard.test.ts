@@ -259,3 +259,16 @@ describe("folder root (the `folders` setting)", () => {
     assert.strictEqual(Wizard.newFolderIn(home, join(home, "nope")), home)
   })
 })
+
+describe("wizard with several agents", () => {
+  const several = { ...ctx(), agents: [{ name: "claude", emoji: "✳️" }, { name: "codex", emoji: "🌀" }] }
+  it("a button for each other agent, for a new tab and a new space", () => {
+    const tab = Wizard.start("a", 0, { tabs: "19" })
+    assert.deepStrictEqual(Wizard.view(tab, several).actions.map((a) => a.label).slice(0, 2), ["➕ New tab", "➕ New 🌀 codex tab"])
+    assert.deepStrictEqual(Wizard.press(tab, "tnew1", several).effect, { kind: "newTab", topic: "19", agent: "codex" })
+    assert.deepStrictEqual(Wizard.press(tab, "tnew", several).effect, { kind: "newTab", topic: "19" })
+    assert.isUndefined(Wizard.press(tab, "tnew7", several).effect)
+    const named = { ...Wizard.start("b", 0), step: { kind: "name", folder: join(home, "api"), make: false, suggested: "api" } } as Wizard.Wizard
+    assert.deepStrictEqual(Wizard.press(named, "un1", several).effect, { kind: "create", name: "api", folder: join(home, "api"), make: false, agent: "codex" })
+  })
+})

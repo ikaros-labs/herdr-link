@@ -255,6 +255,8 @@ export interface ConfigInput {
   readonly machine?: string | undefined
   readonly env: ReadonlyArray<string>
   readonly transcription: boolean
+  /** Codex is installed: it gets a section too. */
+  readonly codex?: boolean
 }
 
 const header = `# herdr-link config, written by \`herdr-link setup\` (re-run it to repair).
@@ -273,7 +275,7 @@ deny = ["esc"]         # esc = No; Claude then asks what to do instead
 /**
  * The config with setup's keys set, everything else in `before` kept:
  * `machine` (when given), `layout` (core, unless set), the Telegram section, `[transcription]`
- * and the Claude agent when missing. The same input gives the same text.
+ * and the Claude agent (and Codex, when installed) when missing. The same input gives the same text.
  */
 export const mergeConfig = (before: string | undefined, input: ConfigInput): string => {
   let text = before ?? header
@@ -293,6 +295,7 @@ export const mergeConfig = (before: string | undefined, input: ConfigInput): str
     text = Config.setKey(text, "transcription", "provider", "openai")
   }
   if (!Config.hasSection(text, "agents.claude")) text = `${text.replace(/\n*$/, "")}\n\n${claudeAgent}`
+  if (input.codex === true && !Config.hasSection(text, "agents.codex")) text = `${text.replace(/\n*$/, "")}\n\n${Config.codexAgent}\n`
   return text.endsWith("\n") ? text : `${text}\n`
 }
 
@@ -648,7 +651,8 @@ const setupSteps = async (report: Reporter, flags: Record<string, string | boole
     group: String(tg.group.id),
     machine,
     env: [...want, ...keepEnv.filter((e) => !want.includes(e))],
-    transcription: openai !== undefined
+    transcription: openai !== undefined,
+    codex: Hooks.codexInstalled()
   })
   const check = parseConfig(text)
   if (!check.ok) throw new Stop(exitCodes.error, "config", `the new config wouldn't load: ${check.error}`)
@@ -657,9 +661,9 @@ const setupSteps = async (report: Reporter, flags: Record<string, string | boole
     if (existing !== undefined) writeFileSync(`${configFile}.bak`, existing, { mode: 0o600 })
     writePrivate(configFile, text)
   }
-  change("config", configChanged, `${configFile} (${machine === undefined ? "no machine name" : `machine "${machine}"`}, layout core, Claude${openai === undefined ? "" : ", voice transcription"})`)
+  change("config", configChanged, `${configFile} (${machine === undefined ? "no machine name" : `machine "${machine}"`}, layout core, Claude${Hooks.codexInstalled() ? " and Codex" : ""}${openai === undefined ? "" : ", voice transcription"})`)
 
-  // 6. The Claude reply hook
+  // 6. The reply hooks
   const hook = join(packageIn("current"), "hooks", "herdr-link-hook.mjs")
   const claude = Probe.onPath("claude") || existsSync(join(homedir(), ".claude"))
   const hookState = Hooks.status(hook)
@@ -674,6 +678,21 @@ const setupSteps = async (report: Reporter, flags: Record<string, string | boole
   else {
     if (!dry) Hooks.install(false, { hook, create: true })
     change("hook", true, `Claude Code${hookState.grok === "absent" ? "" : " and Grok"} (restart running agent sessions to pick it up)`)
+  }
+
+  if (hookState.codex !== "absent") {
+    const right = hookState.codex === "ok" || hookState.codex === "untrusted"
+    if (!right && !dry) Hooks.install(false, { hook })
+    const state = right || dry ? hookState.codex : Hooks.status(hook).codex
+    if (state === "ok") change("hook", !right, "Codex")
+    else {
+      report.add({
+        step: "hook",
+        status: "warn",
+        detail: `Codex: ${right ? "installed" : dry ? "to be installed" : "installed now"}, not trusted yet: until you do, its replies don't reach the chat`,
+        fix: Hooks.trustSteps
+      })
+    }
   }
 
   // 7. herdr-core (the bridge waits for it, so a missing one is a warning). Started

@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest"
 import { allSpecs, helpText, menuOf } from "../src/adapters/telegram/Help.ts"
-import { buttonRows, menu, parseCommand, richLabelled, richMarkdown, splitRich, toHtml, usage, withoutBotName } from "../src/adapters/telegram/Text.ts"
+import { agentFor, buttonRows, menu, parseCommand, richLabelled, richMarkdown, splitRich, toHtml, usage, withoutBotName } from "../src/adapters/telegram/Text.ts"
 import { specs as commandSpecs } from "../src/bridge/Commands.ts"
 import {
   exitHint,
@@ -231,7 +231,7 @@ describe("/help and the / menu", () => {
     const topic = helpText(bridge, "topic").split("\n")
     const elsewhere = helpText(bridge, "elsewhere").split("\n")
     assert.strictEqual(topic[0], "**This topic is a space**: /tab alone gives buttons")
-    assert.strictEqual(topic[1], "`/tab new [name] [task]` — open another Claude tab in this space, e.g. `/tab new review check the README`")
+    assert.strictEqual(topic[1], "`/tab new [name] [task]` — open another agent tab in this space (start with an agent's name to pick it), e.g. `/tab new review check the README`")
     assert.strictEqual(elsewhere[0], "**Spaces**: just send /space for buttons: make one (folder, then name, then 💬 Open), close one, list them")
     assert.include(elsewhere[1]!, "new topic in the group = a new space")
     assert.include(elsewhere[1]!, "`~/<name>` (made if missing)")
@@ -242,7 +242,7 @@ describe("/help and the / menu", () => {
       assert.include(text, "Swipe-reply to a tab's message → that tab")
       assert.include(text, "the tab you last replied to, else the most recently active one")
       assert.include(text, "Allow / Allow always / Deny")
-      assert.include(text, "`//exit`, `//help`: send the command to Claude instead of the bot")
+      assert.include(text, "`//exit`, `//help`: send the command to the agent instead of the bot")
       assert.include(text, "`/mode [mode]`")
     }
   })
@@ -404,5 +404,18 @@ describe("rich messages", () => {
     for (const part of parts.slice(1)) assert.match(part, /^```python\n/) // and reopens it with the language
     const lines = parts.flatMap((part) => part.split("\n").filter((line) => line.startsWith("print(")))
     assert.deepStrictEqual(lines, Array.from({ length: 100 }, (_, i) => `print(${i})  # ${"x".repeat(20)}`))
+  })
+})
+
+describe("which agent a new tab gets", () => {
+  const claude = { name: "claude", emoji: "✳️" }
+  const codex = { name: "codex", emoji: "🌀" }
+  it("a leading name or emoji picks it, else the first", () => {
+    assert.deepStrictEqual(agentFor([claude, codex], "codex api fix it"), { agent: codex, rest: "api fix it" })
+    assert.deepStrictEqual(agentFor([claude, codex], "🌀api"), { agent: codex, rest: "api" })
+    assert.deepStrictEqual(agentFor([claude, codex], "✳api"), { agent: claude, rest: "api" })
+    assert.deepStrictEqual(agentFor([claude, codex], "api codex"), { agent: claude, rest: "api codex" })
+    // With one agent its name is no choice, just a word.
+    assert.deepStrictEqual(agentFor([claude], "claude fix"), { agent: claude, rest: "claude fix" })
   })
 })

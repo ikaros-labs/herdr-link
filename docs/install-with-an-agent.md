@@ -127,7 +127,7 @@ agent hooks and the background service. Then go to step 5.
 4. Write `~/.config/herdr-link/config.toml`: start from the example in the
    package (`"$(npm root -g)/@ikaros-labs/herdr-link/config.example.toml"`),
    replace the `[adapters.discord]` section with the printed Telegram
-   section, and keep only the agents that are on PATH (`claude`, `grok`; the
+   section, and keep only the agents that are on PATH (`claude`, `codex`, `grok`; the
    `shell` agent always stays). If the owner already has a config (Discord),
    add the Telegram section to it instead.
 5. Install the rest:

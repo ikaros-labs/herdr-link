@@ -13,7 +13,7 @@ export const specs = (agents: Readonly<Record<string, Agent>>): ReadonlyArray<Co
   },
   {
     name: "mode",
-    description: "This tab's Claude permission mode; buttons switch it",
+    description: "This tab's permission mode (Claude tabs only); buttons switch it",
     options: [
       {
         name: "mode",
