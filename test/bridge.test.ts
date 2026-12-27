@@ -2443,4 +2443,43 @@ describe("Codex tabs", () => {
       assert.include((yield* env.posts)[0]![1], "Your message was not sent")
       assert.strictEqual(yield* Queue.size(env.coreCalls), 0)
     }))
+
+  it.effect("/mode presses nothing in a Codex tab and names Codex's own command", () =>
+    Effect.gen(function*() {
+      const env = yield* begin()
+      const reply = yield* Deferred.make<{ text: string }, any>()
+      yield* Queue.offer(env.chatEvents, {
+        _tag: "command.invoked",
+        adapter: "discord",
+        params: { place: { kind: "thread", thread: ThreadId.make("thread-🌀 One") }, command: "mode", args: { mode: "plan" } },
+        reply
+      })
+      assert.include((yield* Deferred.await(reply)).text, "//permissions")
+      assert.strictEqual(yield* Queue.size(env.coreCalls), 0)
+    }))
+
+  it.effect("a turn that fails says so", () =>
+    Effect.gen(function*() {
+      const env = yield* begin()
+      yield* Queue.offer(env.coreEvents, status(2, "t1", "working"))
+      yield* Queue.offer(env.coreEvents, status(3, "t1", "error"))
+      yield* env.settle
+      yield* TestClock.adjust("6 seconds")
+      assert.deepStrictEqual(yield* env.posts, [["thread-🌀 One", "❌ The turn failed; `/screen` shows why."]])
+    }))
+
+  it.effect("a message after a plan closes its question first", () =>
+    Effect.gen(function*() {
+      const env = yield* begin()
+      env.screens.t1 = "  Implement this plan?\n› 1. Yes, implement this plan\n  2. No, stay in Plan mode\n  Press enter to confirm or esc to go back"
+      yield* Queue.offer(env.chatEvents, {
+        _tag: "message.received",
+        adapter: "discord",
+        params: { place: { kind: "thread", thread: ThreadId.make("thread-🌀 One") }, message: MessageId.make("m9"), text: "make it blue", attachments: [] }
+      })
+      assert.deepStrictEqual((yield* Queue.take(env.coreCalls)).params, { terminal: "t1", keys: ["esc"] })
+      yield* env.settle
+      yield* TestClock.adjust("2 seconds")
+      assert.deepStrictEqual((yield* Queue.take(env.coreCalls)).params, { terminal: "t1", text: "make it blue" })
+    }))
 })
