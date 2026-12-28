@@ -87,7 +87,8 @@ What is particular to it:
   a new name counts once it stood for 10 s: at first Codex shows your prompt.
 - **Startup questions** (trust this folder, review hooks, an update): the
   thread says so. Under your home folder herdr-link answers the folder one
-  itself in the tabs it starts, as with Claude; the others are yours, and a
+  itself in the tabs it starts, as with Claude (not in the home folder
+  itself: answer it in herdr); the others are yours, and a
   message sent meanwhile is refused rather than typed into the question.
 - **After a plan** (Plan mode) Codex asks "Implement this plan?". A message
   from the chat closes that question and goes in as your answer.

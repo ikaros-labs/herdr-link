@@ -7,7 +7,7 @@
  *
  * Buttons carry `w:<id>:<action>` (well under Telegram's 64 bytes); which
  * folder or space a button means is kept here, by its index on the page.
- * Folders: never the home folder itself, nothing outside it (symlinks
+ * Folders: the home folder and what is inside it, nothing outside (symlinks
  * resolved), no hidden ones. The picker starts at the root (the `folders`
  * setting, home by default) and never goes above it; "🆕 New folder…" makes
  * one right in it.
@@ -25,7 +25,8 @@ export const lifetime = 10 * 60_000
 
 /**
  * `path`'s real location when it is a folder inside `home` (symlinks
- * resolved); `home` itself only with `allowHome` (to browse it, never to use it).
+ * resolved); `home` itself only with `allowHome` (where the picker is; not
+ * among the folders it lists).
  */
 export const insideHome = (path: string, home: string, allowHome = false): string | undefined => {
   try {
@@ -184,7 +185,8 @@ const nameStep = (folder: string, make: boolean, ctx: Context): Step => ({
   kind: "name",
   folder,
   make,
-  suggested: freeName(basename(folder), ctx.spaces)
+  // Home's own name is the login name: call it what it is.
+  suggested: freeName(folder === realpathSync(ctx.home) ? "home" : basename(folder), ctx.spaces)
 })
 
 /** A folder shown as `~/…`, also one not made yet. */
@@ -251,7 +253,6 @@ export const view = (wizard: Wizard, ctx: Context): View => {
           button(wizard, "new", "⬅ Back"), cancel]
       }
     case "folder": {
-      const atHome = insideHome(step.dir, ctx.home) === undefined
       const atRoot = insideHome(step.dir, ctx.home, true) === rootOf(ctx)
       const pages = Math.max(1, Math.ceil(listFolders(step.dir, ctx.home).length / perPage))
       return {
@@ -261,7 +262,7 @@ export const view = (wizard: Wizard, ctx: Context): View => {
           ...step.entries.map((path, index) => button(wizard, `o${index}`, `📁 ${path.split(sep).at(-1)!}`)),
           ...(step.page > 0 ? [button(wizard, "p-", "◀")] : []),
           ...(step.page < pages - 1 ? [button(wizard, "p+", "▶")] : []),
-          ...(atHome ? [] : [button(wizard, "use", "✅ Use this folder", "success")]),
+          button(wizard, "use", "✅ Use this folder", "success"),
           ...(atRoot ? [] : [button(wizard, "up", "⬆ Up")]),
           cancel
         ]
@@ -410,7 +411,7 @@ export const press = (wizard: Wizard, action: string, ctx: Context): Outcome => 
         return fine ? go(wizard, folderStep(parent, 0, ctx.home)) : { wizard }
       }
       if (action === "use") {
-        const folder = insideHome(step.dir, ctx.home)
+        const folder = insideHome(step.dir, ctx.home, true)
         if (folder === undefined) return { wizard }
         return go(wizard, nameStep(folder, false, ctx), askName)
       }

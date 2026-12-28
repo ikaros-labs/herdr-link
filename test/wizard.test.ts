@@ -35,7 +35,7 @@ describe("wizard folders", () => {
     assert.deepStrictEqual(Wizard.listFolders(join(home, "api"), home).map((p) => p.slice(home.length + 1)), ["api/src"])
   })
 
-  it("never home itself, nothing outside it, links resolved", () => {
+  it("home itself only when asked for, nothing outside it, links resolved", () => {
     assert.isUndefined(Wizard.insideHome(home, home))
     assert.strictEqual(Wizard.insideHome(home, home, true), home)
     assert.isUndefined(Wizard.insideHome(outside, home))
@@ -56,15 +56,15 @@ describe("wizard steps", () => {
     assert.deepStrictEqual(ids(w), ["new", "close", "list", "x"])
     w = Wizard.press(w, "new", ctx()).wizard
     assert.strictEqual(w.step.kind, "folder")
-    // At home: New folder… first, the folders, no "use this folder" (never home itself), no Up.
-    assert.deepStrictEqual(labels(w), ["🆕 New folder…", "📁 new", "📁 mid", "📁 old", "📁 api", "Cancel"])
+    // At home: New folder… first, the folders, "use this folder" as anywhere else, no Up.
+    assert.deepStrictEqual(labels(w), ["🆕 New folder…", "📁 new", "📁 mid", "📁 old", "📁 api", "✅ Use this folder", "Cancel"])
     w = Wizard.press(w, "o3", ctx()).wizard // api
     assert.include(Wizard.view(w, ctx()).text, "`~/api`")
     assert.deepStrictEqual(ids(w), ["nf", "o0", "use", "up", "x"])
     w = Wizard.press(w, "up", ctx()).wizard
     assert.include(Wizard.view(w, ctx()).text, "📂 `~`")
     assert.strictEqual(Wizard.press(w, "up", ctx()).wizard, w) // not above home
-    assert.strictEqual(Wizard.press(w, "use", ctx()).wizard, w) // never home itself
+    assert.deepStrictEqual(Wizard.press(w, "use", ctx()).wizard.step, { kind: "name", folder: home, make: false, suggested: "home" }) // home, reached with Up
     let out = Wizard.press(Wizard.press(w, "o3", ctx()).wizard, "use", ctx())
     assert.deepStrictEqual(out.wizard.step, { kind: "name", folder: join(home, "api"), make: false, suggested: "api" })
     assert.deepStrictEqual(out.effect, { kind: "ask", prompt: "Or reply with another name" })
@@ -81,6 +81,26 @@ describe("wizard steps", () => {
     assert.deepStrictEqual(made.links, [{ label: "💬 Open api", url: "https://t.me/c/1/77" }])
     // Without a topic (an adapter call that answered none), no button.
     assert.deepStrictEqual(Wizard.view({ ...out.wizard, step: { kind: "created", name: "api", folder: "~/api" } }, ctx()).links, [])
+  })
+
+  it("the home folder: a space called home (home-2 when taken), shown as ~", () => {
+    // A login name, not "home": the suggestion must not come from the path.
+    const login = join(root, "nikita")
+    mkdirSync(join(login, "api"), { recursive: true })
+    const at = (names: ReadonlyArray<string>): Wizard.Context => ({ ...ctx(), home: login, spaces: names.map((name) => ({ topic: name, name, tabs: [] })) })
+    const picker = Wizard.press(Wizard.start("hm", 0), "new", at([])).wizard
+    const named = Wizard.press(picker, "use", at([])).wizard
+    assert.strictEqual(Wizard.view(named, at([])).text, "➕ **New space** · `~`")
+    assert.deepStrictEqual(Wizard.view(named, at([])).actions.map((a) => a.label), ['✅ Use "home"', "⬅ Back", "Cancel"])
+    assert.deepStrictEqual(Wizard.press(named, "un", at([])).effect, { kind: "create", name: "home", folder: login, make: false })
+    assert.strictEqual((Wizard.press(picker, "use", at(["Home"])).wizard.step as any).suggested, "home-2")
+    assert.strictEqual((Wizard.press(picker, "use", at(["home", "home-2"])).wizard.step as any).suggested, "home-3")
+    // Home given through a link is still home; a folder outside it is still refused.
+    symlinkSync(login, join(root, "login-link"))
+    const linked = { ...at([]), home: join(root, "login-link") }
+    assert.strictEqual((Wizard.press(Wizard.press(Wizard.start("hl", 0), "new", linked).wizard, "use", linked).wizard.step as any).suggested, "home")
+    const out: Wizard.Wizard = { ...picker, step: { kind: "folder", dir: outside, page: 0, entries: [] } }
+    assert.strictEqual(Wizard.press(out, "use", at([])).wizard, out)
   })
 
   it("the name: typed instead (sanitized), and -2, -3… when a space has it", () => {
@@ -119,6 +139,18 @@ describe("wizard steps", () => {
     const file = Wizard.typed(nf, "file.txt", ctx())
     assert.strictEqual(file.wizard.step.kind, "newFolder")
     assert.deepStrictEqual(file.effect, { kind: "ask", prompt: "~/file.txt is not a folder; another name?" })
+  })
+
+  it("offers Use this folder on every page at home", () => {
+    const made = Array.from({ length: 9 }, (_, i) => join(home, `page${i}`))
+    for (const dir of made) mkdirSync(dir)
+    const first = Wizard.press(Wizard.start("pg", 0), "new", ctx()).wizard
+    const second = Wizard.press(first, "p+", ctx()).wizard
+    for (const page of [first, second]) {
+      assert.include(ids(page), "use")
+      assert.strictEqual((Wizard.press(page, "use", ctx()).wizard.step as any).folder, home)
+    }
+    for (const dir of made) rmSync(dir, { recursive: true })
   })
 
   it("pages folders by 8 with ◀ ▶", () => {
@@ -244,6 +276,8 @@ describe("folder root (the `folders` setting)", () => {
     wizard = Wizard.press(wizard, "o0", inRoot()).wizard
     assert.include(Wizard.view(wizard, inRoot()).actions.map((a) => a.id.split(":")[2]), "up")
     assert.strictEqual((Wizard.press(wizard, "up", inRoot()).wizard.step as any).dir, join(home, "api"))
+    // Use at the root is the root, never home.
+    assert.strictEqual((Wizard.press(Wizard.press(wizard, "up", inRoot()).wizard, "use", inRoot()).wizard.step as any).folder, join(home, "api"))
   })
 
   it("🆕 New folder… makes <root>/<typed>", () => {

@@ -57,8 +57,10 @@ Who makes and closes spaces and tabs when you do it from chat:
 With `core`, an agent's program that is a bare name (`template = "claude"`)
 is looked up on PATH, then `~/.local/bin`, then in your login shell: herdr-core
 starts programs without your shell setup. Claude Code's "trust this folder?"
-is answered yes for folders under your home folder (never the home folder
-itself); elsewhere it waits for you in herdr.
+is answered yes for folders under your home folder. In the home folder itself
+and elsewhere it is yours to answer: the thread asks, with **Trust** and
+**Don't trust** buttons (in the home folder Claude Code asks in every new
+session).
 
 ### `[settings]`
 

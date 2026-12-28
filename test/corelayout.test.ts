@@ -154,6 +154,8 @@ describe("CoreLayout", () => {
     assert.deepStrictEqual(CoreLayout.trustKeys("Do you trust this folder?\n ❯ No, exit\n   Yes, I trust this folder"), ["down"])
     // Still drawing (no cursor): nothing pressed rather than a guess.
     assert.isUndefined(CoreLayout.trustKeys("Do you trust the files in this folder?\n  1. Yes, proceed\n  2. No"))
+    assert.isTrue(CoreLayout.asksClaudeTrust({ app: "claude-code", state: "blocked", kind: "permission", msg: "trust this folder" }))
+    assert.isFalse(CoreLayout.asksClaudeTrust({ app: "claude-code", state: "blocked", kind: "permission", msg: "approve Bash: trust this folder" }))
     assert.isTrue(CoreLayout.trustable("/home/me/x", "/home/me"))
     assert.isFalse(CoreLayout.trustable("/home/me", "/home/me"))
     assert.isFalse(CoreLayout.trustable("/home/meow", "/home/me"))

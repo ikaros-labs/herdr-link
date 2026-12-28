@@ -497,16 +497,81 @@ describe("permission prompts", () => {
       assert.strictEqual(yield* Queue.size(env.coreCalls), 0)
     }))
 
-  it.effect("offers only Trust for a trust-this-folder question", () =>
+  it.effect("offers only Trust for Grok's trust-this-folder question", () =>
     Effect.gen(function*() {
       const env = yield* setup
       yield* connect(env)
-      yield* Queue.offer(env.coreEvents, blocked(2, "Trust this folder?"))
+      const asking = blocked(2, "Trust this folder?") as Extract<CoreEvent, { _tag: "status" }>
+      yield* Queue.offer(env.coreEvents, { ...asking, status: { ...asking.status!, app: "grok" } })
       const prompt = yield* env.take
       assert.strictEqual(prompt.params.text, "🔐 Permission: Trust this folder?\n(to refuse, answer it in herdr)")
       assert.deepStrictEqual(prompt.params.actions.map((a: any) => [a.id, a.label]), [["prompt:1:allow", "Trust"]])
       yield* Queue.offer(env.chatEvents, pressed("prompt:1:allow"))
       assert.deepStrictEqual((yield* Queue.take(env.coreCalls)).params.keys, ["y"])
+    }))
+
+  const no = "Trust this folder?\n/home/me\n ❯ No, exit\n   Yes, I trust this folder"
+  const yes = "Trust this folder?\n/home/me\n   No, exit\n ❯ Yes, I trust this folder"
+
+  it.effect("Claude's folder question: Trust moves the cursor to Yes, then enter; a second tap presses nothing", () =>
+    Effect.gen(function*() {
+      let screen = no
+      const env = yield* setupWith({ screen: () => screen, onKeys: (keys) => void (screen = keys[0] === "down" ? yes : screen) })
+      yield* connect(env)
+      yield* Queue.offer(env.coreEvents, blocked(2, "trust this folder"))
+      const prompt = yield* env.take
+      assert.match(prompt.params.text, /^🔐 Trust this folder\? `\/tmp`/)
+      assert.deepStrictEqual(prompt.params.actions.map((a: any) => [a.id, a.label]), [["prompt:1:allow", "Trust"], ["prompt:1:deny", "Don't trust"]])
+      yield* Queue.offer(env.chatEvents, pressed("prompt:1:allow"))
+      assert.deepStrictEqual((yield* Queue.take(env.coreCalls)).params.keys, ["down"])
+      yield* Queue.offer(env.chatEvents, pressed("prompt:1:allow"))
+      assert.deepStrictEqual((yield* env.take).params.actions, []) // the second tap: only its buttons go
+      yield* TestClock.adjust("400 millis")
+      assert.deepStrictEqual((yield* Queue.take(env.coreCalls)).params.keys, ["enter"])
+      assert.match((yield* env.take).params.text, /→ ✅ Trusted$/)
+      yield* TestClock.adjust("5 seconds")
+      assert.strictEqual(yield* Queue.size(env.coreCalls), 0)
+    }))
+
+  it.effect("Claude's folder question: Don't trust is esc; an unreadable screen says so and keeps the prompt", () =>
+    Effect.gen(function*() {
+      let screen = "drawing"
+      const env = yield* setupWith({ screen: () => screen })
+      yield* connect(env)
+      yield* Queue.offer(env.coreEvents, blocked(2, "trust this folder"))
+      yield* env.take
+      yield* Queue.offer(env.chatEvents, pressed("prompt:1:allow"))
+      for (let i = 0; i < 12; i++) yield* TestClock.adjust("400 millis")
+      assert.match((yield* env.take).params.text, /^⚠️ Couldn't answer/)
+      assert.strictEqual(yield* Queue.size(env.coreCalls), 0)
+      screen = no
+      yield* Queue.offer(env.chatEvents, pressed("prompt:1:deny"))
+      assert.deepStrictEqual((yield* Queue.take(env.coreCalls)).params.keys, ["esc"])
+      assert.match((yield* env.take).params.text, /→ ❌ Not trusted: Claude closed$/)
+    }))
+
+  it.effect("a question asked before the tab is in the layout is posted once its thread exists", () =>
+    Effect.gen(function*() {
+      const env = yield* setupWith({ screen: () => no })
+      yield* connect(env)
+      yield* Queue.offer(env.coreEvents, { _tag: "created", seq: 2, terminal: terminal("t7", { template: "claude", cwd: "/home/me" }) })
+      const asking = blocked(3, "trust this folder") as Extract<CoreEvent, { _tag: "status" }>
+      yield* Queue.offer(env.coreEvents, { ...asking, address: "t7" })
+      for (let i = 0; i < 10; i++) yield* Effect.yieldNow
+      assert.strictEqual(yield* Queue.size(env.calls), 0)
+      const tab = { id: "tb7", name: "seven", root: { type: "block", id: "p7", content: { terminal: "t7" } } }
+      env.docs.set("herdr-app", { value: { spaces: [{ ...layout.spaces[0]!, tabs: [...layout.spaces[0]!.tabs, tab] }] }, version: 2 })
+      const posts = Effect.gen(function*() {
+        for (let i = 0; i < 20; i++) yield* Effect.yieldNow
+        return (yield* Queue.clear(env.calls)).filter((c) => c.method === "message.post")
+      })
+      yield* Queue.offer(env.coreEvents, { _tag: "doc", seq: 4, name: "herdr-app", version: 2 })
+      const first = yield* posts
+      assert.strictEqual(first.length, 1)
+      assert.strictEqual(first[0]!.params.place.thread, "thread-✳️ seven")
+      // Once is enough: the next layout change posts nothing more.
+      yield* Queue.offer(env.coreEvents, { _tag: "doc", seq: 5, name: "herdr-app", version: 2 })
+      assert.deepStrictEqual(yield* posts, [])
     }))
 
   it.effect("clears the buttons when the prompt is answered in herdr", () =>
