@@ -8,6 +8,22 @@ change the config or the chat protocol). Where it's heading:
 
 ## Unreleased
 
+## 0.8.1 (2026-12-28)
+
+### Added
+
+- Telegram: `/space` → New space can use the home folder itself: "✅ Use this
+  folder" is there at `~` too, and the space is called `home` (`home-2`… when
+  taken).
+
+### Fixed
+
+- Claude Code's "Trust this folder?" (asked in every new session in the home
+  folder) reaches the topic of a new tab, with **Trust** and **Don't trust**
+  buttons. It was posted nowhere when it came up before the tab had its
+  topic, and the Allow button's key did nothing in that question. A first task
+  waits for the answer.
+
 ## 0.8.0 (2026-12-27)
 
 ### Added

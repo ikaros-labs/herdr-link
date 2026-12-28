@@ -14,9 +14,9 @@
  * else in the login shell: herdr-core starts programs without the user's
  * shell setup. Claude Code asks "trust this folder?" in a folder it has not
  * seen, and so does Codex; under the home folder (never the home folder
- * itself) that is answered yes before the tab appears. Codex's other startup
- * dialogs (hooks to review, an update) are the owner's: a first task waits
- * for them, as its Enter would answer them.
+ * itself) that is answered yes before the tab appears. In the home folder it
+ * is the owner's to answer, as are Codex's other startup dialogs (hooks to
+ * review, an update): a first task waits for them.
  */
 import { Duration, Effect, Schedule, type Scope } from "effect"
 import { execFileSync } from "node:child_process"
@@ -27,6 +27,7 @@ import { delimiter, isAbsolute, join, relative, resolve } from "node:path"
 import { startupDialog } from "../bridge/Codex.ts"
 import type { HerdrApp } from "./HerdrApp.ts"
 import type { CoreError, HerdrCore } from "./HerdrCore.ts"
+import type { Terminal } from "./Methods.ts"
 import { docName } from "./Spaces.ts"
 
 /** Tries of a document write that keeps meeting someone else's write. */
@@ -97,6 +98,10 @@ export const trustKeys = (screen: string): ReadonlyArray<string> | undefined => 
   // can reach the dialog as one chunk, the enter before the down: "No, exit").
   return /\byes\b|\btrust and continue\b/i.test(cursor) ? ["enter"] : ["down"]
 }
+
+/** Claude Code's "trust this folder?" is on screen (2.1.358: `blocked` / `permission`, "trust this folder"). */
+export const asksClaudeTrust = (status: Terminal["status"]) =>
+  status?.app === "claude-code" && status.state === "blocked" && /^trust this folder\??$/i.test(status.msg?.trim() ?? "")
 
 /** Under the home folder, not the home folder itself. */
 export const trustable = (folder: string, home = homedir()) => {
@@ -233,11 +238,11 @@ export const make = Effect.fnUntraced(function*(
       Effect.catch((error) => Effect.logWarning(`cannot label ${terminal}: ${error.message}`))
     )
 
-  /** Waits while a startup dialog of Codex's is open; fails when it stays so. */
+  /** Waits while a startup dialog (Codex's, or Claude's folder question) is open; fails when it stays so. */
   const afterDialog = (terminal: string) =>
     Effect.gen(function*() {
       const open = core.call("terminal.get", { terminal }).pipe(
-        Effect.map((t) => t.state === "live" ? startupDialog(t.records) : undefined),
+        Effect.map((t) => t.state !== "live" ? undefined : asksClaudeTrust(t.status) ? "trust" : startupDialog(t.records)),
         Effect.orElseSucceed(() => undefined)
       )
       if ((yield* open) === undefined) return

@@ -40,7 +40,7 @@ import type { Agent, Settings as ConfigSettings } from "../Config.ts"
 import type { CoreEvent } from "../core/Events.ts"
 import type { HerdrApp } from "../core/HerdrApp.ts"
 import { CoreError, type HerdrCore } from "../core/HerdrCore.ts"
-import { whenSettled } from "../core/CoreLayout.ts"
+import { asksClaudeTrust, trustKeys, whenSettled } from "../core/CoreLayout.ts"
 import type { Terminal } from "../core/Methods.ts"
 import * as Spaces from "../core/Spaces.ts"
 import type { Action, Attachment, Capabilities, OutgoingFile, Place } from "../protocol/Chat.ts"
@@ -771,6 +771,8 @@ export const run = Effect.fnUntraced(function*(options: {
     readonly trust: boolean
     /** Codex: the key each choice names on screen, instead of the agent's configured ones. */
     readonly approval?: Codex.Approval
+    /** Claude Code's "trust this folder?": a menu without digits, answered by its cursor. */
+    readonly folderTrust?: boolean
     readonly posted: ReadonlyArray<Posted>
   }
   const prompts = new Map<string, Prompt>()
@@ -819,6 +821,15 @@ export const run = Effect.fnUntraced(function*(options: {
       const open = prompts.get(address)
       if (open !== undefined) return
       const id = nextPrompt++
+      if (asksClaudeTrust(status)) {
+        const cwd = terminals.get(address)?.cwd
+        const text = speaker(address, `🔐 Trust this folder?${cwd === undefined ? "" : ` \`${Settings.shortFolder(cwd)}\``}\nFiles here can run code without asking.`)
+        const posted = yield* postToTab(address, text, [
+          { id: ActionId.make(`prompt:${id}:allow`), label: "Trust", style: "success" },
+          { id: ActionId.make(`prompt:${id}:deny`), label: "Don't trust", style: "danger" }
+        ])
+        return void prompts.set(address, { id, address, text, trust: true, folderTrust: true, posted })
+      }
       const trust = isTrustQuestion(status?.msg)
       const text = speaker(address, `🔐 Permission: ${approval?.text ?? status?.msg ?? "the agent asks for permission"}`)
       const actions: Array<Action> = (["allow", "always", "deny"] as const)
@@ -842,6 +853,53 @@ export const run = Effect.fnUntraced(function*(options: {
         ), { discard: true })
     })
 
+  /**
+   * A prompt that came up before its tab had a thread (a new tab's agent asks
+   * while it starts) was posted nowhere: posted again once the layout has it.
+   */
+  const repostPrompts = Effect.suspend(() =>
+    Effect.forEach([...prompts.values()].filter((p) => p.posted.length === 0 && tabOf(p.address) !== undefined), (prompt) => {
+      prompts.delete(prompt.address)
+      const status = terminals.get(prompt.address)?.status
+      return status?.state === "blocked" ? openPrompt(prompt.address, status) : Effect.void
+    }, { discard: true })
+  )
+
+  /**
+   * Answers Claude's folder question, in the background: one key a look, enter
+   * only once the cursor is seen on Yes. The prompt is taken first, so a
+   * second tap presses nothing; it comes back if the dialog could not be read.
+   */
+  const answerFolderTrust = (prompt: Prompt, yes: boolean) =>
+    Effect.gen(function*() {
+      prompts.delete(prompt.address)
+      const press = (key: string) => core.call("terminal.keys", { terminal: prompt.address, keys: [key] })
+      const answer = Effect.gen(function*() {
+        if (!yes) return yield* press("esc").pipe(Effect.as(true))
+        let moved: string | undefined
+        for (let look = 0; look < 10; look++) {
+          if (look > 0) yield* Effect.sleep(formSettle)
+          const { text } = yield* core.call("terminal.read", { terminal: prompt.address })
+          const key = trustKeys(text)?.[0]
+          // Nothing readable yet, or the screen does not show the last key yet.
+          if (key === undefined || text === moved) continue
+          yield* press(key)
+          if (key === "enter") return true
+          moved = text
+        }
+        return false
+      })
+      yield* answer.pipe(
+        Effect.catch((error) => Effect.logWarning(`cannot answer the folder question in ${prompt.address}: ${error.message}`).pipe(Effect.as(false))),
+        Effect.andThen((done) => {
+          if (done) return closePrompt(prompt, yes ? "✅ Trusted" : "❌ Not trusted: Claude closed")
+          if (!prompts.has(prompt.address) && asksClaudeTrust(terminals.get(prompt.address)?.status)) prompts.set(prompt.address, prompt)
+          return postToTab(prompt.address, "⚠️ Couldn't answer the folder question; `/screen` shows it.").pipe(Effect.asVoid)
+        }),
+        Effect.forkScoped
+      )
+    })
+
   const answerPrompt = (adapter: string, params: Params<AdapterToBridge["action.pressed"]>) =>
     Effect.gen(function*() {
       const match = /^prompt:(\d+):(allow|always|deny)$/.exec(params.action)
@@ -855,6 +913,7 @@ export const run = Effect.fnUntraced(function*(options: {
           Effect.ignore
         )
       }
+      if (prompt.folderTrust === true) return yield* answerFolderTrust(prompt, choice === "allow")
       const own = prompt.approval?.[choice]
       const keys = prompt.approval === undefined ? keysFor(prompt.address, choice, prompt.trust) : own === undefined ? undefined : [own]
       if (keys === undefined) return
@@ -2273,7 +2332,8 @@ export const run = Effect.fnUntraced(function*(options: {
       case "doc":
         return event.name === Spaces.docName ? loadSpaces.pipe(
           Effect.andThen(syncAll),
-          Effect.andThen(Effect.suspend(() => Effect.forEach([...terminals.keys()], tellStartup, { discard: true })))
+          Effect.andThen(Effect.suspend(() => Effect.forEach([...terminals.keys()], tellStartup, { discard: true }))),
+          Effect.andThen(repostPrompts)
         ) : Effect.void
       case "created":
         return Effect.sync(() => terminals.set(event.terminal.address, event.terminal))

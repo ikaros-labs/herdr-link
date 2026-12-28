@@ -172,8 +172,8 @@ adapters. Each port is an Effect `Context.Service`; tests use fakes.
   `/space` and `/tab` alone open a wizard (`Wizard.ts`: a pure state
   machine; one message edited step by step, buttons `w:<id>:<action>` with
   the state in memory, one per chat, 10 min; a button per other agent when the config has several; folders only inside `~`,
-  symlinks resolved, never `~` itself; New space: folder, then name
-  (default the folder's, `-2`… if taken), then made at once with no task
+  symlinks resolved, `~` itself too; New space: folder, then name
+  (default the folder's, `home` for `~`, `-2`… if taken), then made at once with no task
   and a "💬 Open" URL button (`https://t.me/c/<group without -100>/<topic>`;
   also under List and New tab), "🆕 New folder…" makes `~/<typed>`; in a space's topic `/space` offers
   closing that space first, `/tab` the addressed tab); `/x@bot` is
@@ -232,9 +232,13 @@ adapters. Each port is an Effect `Context.Service`; tests use fakes.
 - **Permission prompts** (`blocked` + kind `permission`) → Allow / Allow
   always / Deny buttons for the keys the agent has in config, sent with
   `terminal.keys`; the message is edited to the outcome, or to "answered in
-  herdr". A "trust this folder?" question gets only a Trust button (`trust`
-  keys). One open prompt per terminal, in memory; after a restart the snapshot
-  reopens prompts still blocked and stale buttons are cleared.
+  herdr". Grok's "trust this folder?" question gets only a Trust button (`trust`
+  keys); Claude Code's (2.1.358: `blocked` / `permission`, "trust this folder",
+  a menu without digits; in `~` Yes lasts one session) gets Trust / Don't
+  trust, answered by its cursor (`answerFolderTrust`), `esc` = No, Claude
+  exits. A prompt that came before its tab had a thread is posted when the
+  layout has the tab (`repostPrompts`). One open prompt per terminal, in
+  memory; after a restart the snapshot reopens prompts still blocked and stale buttons are cleared.
 - **Question forms** (Claude Code's AskUserQuestion): the hook's `PreToolUse`
   brings the questions, `blocked` + kind `question` says the form is on
   screen (up to 1.5 s apart, either order; without the hook's copy the plain
@@ -348,7 +352,7 @@ rest goes to the adapter in `hello`. Agent keys verified live:
 
 - Claude Code 2.1.316: `1` Yes, `2` Yes and don't ask again, `3` auto mode,
   `4` No, `esc` cancels (= No; status goes `idle`, not `done`). A new folder
-  first shows a trust dialog without a herdr status.
+  first shows a trust dialog (no herdr status then; 2.1.358 has one).
 - Claude Code 2.1.352 modes (footer): "⏵⏵ bypass permissions on (shift+tab to
   cycle)", "⏵⏵ auto mode on", "⏸ manual mode on · ? for shortcuts", "⏵⏵ accept
   edits on", "⏸ plan mode on". shift+tab (`terminal.keys` `shift+tab`) cycles
